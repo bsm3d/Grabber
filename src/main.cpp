@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Entry point of Grabber: handles the command line test modes, otherwise starts the main window.
 
 // Command line, for tests (otherwise the program is a window):

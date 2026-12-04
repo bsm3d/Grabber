@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Shared declarations of Grabber: the JSON value, INI settings, process runner, compression profiles and capture types.
 
 #pragma once
@@ -34,7 +34,7 @@ using std::vector;
 using std::wstring;
 
 #define APP_NAME L"Grabber"
-#define APP_VERSION L"1.2.0"
+#define APP_VERSION L"1.2.1"
 #define APP_SITE L"https://www.bsm3d.com"
 
 // ------------------------------------------------------------------------------------------------ small helpers (util.cpp)
@@ -45,7 +45,7 @@ double now();                                                  // a steady clock
 wstring quote_arg(const wstring& a);                           // one command-line argument, quoted for CreateProcess
 wstring trim(const wstring& s);
 vector<wstring> split_lines(const string& utf8);               // lines of a UTF-8 text, as UTF-16
-void write_text_file(const fs::path& p, const string& utf8);
+bool write_text_file(const fs::path& p, const string& utf8);   // false: nothing written, the old file is left as it was
 bool read_text_file(const fs::path& p, string& out);
 
 // a small JSON value: enough for the settings, the cards and the presets
@@ -110,7 +110,7 @@ vector<HwEnc> hardware_encoders(const wstring& ffmpeg);
 wstring find_ffmpeg();
 vector<wstring> webcams(const wstring& ffmpeg);
 vector<wstring> microphones();
-void purge_stale_temp();                                       // the temporary folders of recordings that ended with their program
+fs::path purge_stale_temp();                                   // clears what ended programs left; a recording found is kept and returned
 
 struct ScreenInfo {
     wstring name;
@@ -150,6 +150,7 @@ public:
     bool ok = false;
     wstring error;
     std::atomic<int> peak{0};
+    std::atomic<bool> lost{false};                             // the device went away during the recording
     double t0 = -1;
     fs::path path;
 private:

@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Implementation of the hand-drawn widget set: buttons, check boxes, combo boxes, lists, spin boxes and sliders.
 
 #include "toolkit.h"

@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Implementation of Grabber's windows: main window, card editor, about box, zone picker and click circles.
 
 #include "toolkit.h"
@@ -21,7 +21,7 @@ using namespace Gdiplus;
 
 static const wchar_t* RIPPLE_CLASS = L"GrabberRipple";
 static const wchar_t* PICKER_CLASS = L"GrabberPicker";
-static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3;
+static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4;
 static const int KEY_VK[4] = {0, VK_F5, VK_F6, VK_F11};
 static const wchar_t* KEY_NAME[4] = {L"", L"F5", L"F6", L"F11"};
 
@@ -72,12 +72,12 @@ static Presets load_presets() {
     return out;
 }
 
-static void save_presets(const Presets& ps) {
+static bool save_presets(const Presets& ps) {
     JV root = JV::obj(), list = JV::obj();
     root.set("version", JV::num(1));
     for (auto& p : ps) list.set(p.first, card_to_json(p.second));
     root.set("presets", list);
-    write_text_file(presets_path(), json_dump(root, 2));
+    return write_text_file(presets_path(), json_dump(root, 2));
 }
 
 // ------------------------------------------------------------------------------------------------ small dialogs
@@ -137,6 +137,16 @@ static void run_modal(HWND owner, HWND dlg, const bool& done) {
             break;
         }
         if (r < 0) break;
+        if (msg.message == WM_KEYDOWN && msg.hwnd != dlg && IsChild(dlg, msg.hwnd)) {          // a text field would keep Enter and Escape to itself
+            if (msg.wParam == VK_ESCAPE) {
+                PostMessageW(dlg, WM_CLOSE, 0, 0);
+                continue;
+            }
+            if (msg.wParam == VK_RETURN && !(GetWindowLongW(msg.hwnd, GWL_STYLE) & ES_MULTILINE)) {
+                PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+                continue;
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -155,6 +165,11 @@ static HWND make_dialog(FormWindow* fw, HWND owner, const wchar_t* title, int cw
     GetWindowRect(owner, &orc);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
     int x = orc.left + ((orc.right - orc.left) - w) / 2, y = orc.top + ((orc.bottom - orc.top) - h) / 2;
+    MONITORINFO mi{sizeof mi};
+    if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) {        // never partly off the screen
+        x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w));
+        y = std::max((int)mi.rcWork.top, std::min(y, (int)mi.rcWork.bottom - h));
+    }
     HWND dlg = CreateWindowExW(ex, FORM_CLASS, title, style, x, y, w, h, owner, nullptr, GetModuleHandleW(nullptr), fw);
     dark_title_bar(dlg);
     return dlg;
@@ -212,6 +227,7 @@ struct InputDlg : FormWindow {
                 return 0;
             case WM_KEYDOWN:
                 if (wp == VK_ESCAPE) done = true;
+                else if (wp == VK_RETURN) SendMessageW(form.hwnd, WM_COMMAND, IDOK, 0);
                 return 0;
             case WM_COMMAND:
                 if (LOWORD(wp) == IDOK) {
@@ -473,12 +489,14 @@ struct CardDlg : FormWindow {
             }
             case WM_COMMAND:
                 if (HIWORD(wp) == EN_CHANGE && (HWND)lp == edit) changed();
+                if (!lp && LOWORD(wp) == IDOK) ok = done = true;
                 return 0;
             case WM_CLOSE:
                 done = true;
                 return 0;
             case WM_KEYDOWN:
                 if (wp == VK_ESCAPE) done = true;
+                else if (wp == VK_RETURN) ok = done = true;
                 return 0;
             case WM_SETFOCUS:
                 return 0;
@@ -647,6 +665,12 @@ static bool card_dialog(HWND owner, const wchar_t* title, Card& card, int vsw, i
                 ofn.nMaxFile = (DWORD)std::size(file);
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
                 if (GetOpenFileNameW(&ofn)) {
+                    void* pic = load_gdip_image(file);
+                    if (!pic) {
+                        MessageBoxW(dlg, L"This picture cannot be read.", APP_NAME, MB_OK | MB_ICONWARNING);
+                        break;
+                    }
+                    free_gdip(pic);
                     d.cfg.img = U(file);
                     d.changed();
                 }
@@ -908,6 +932,7 @@ struct MainWindow : FormWindow {
     Card cards[2];
     Presets presets;
     bool click_watch = false, prev_down[2] = {false, false};
+    bool hide_key = false;                                     // F11 is registered: a hidden window can come back
     bool testing = false;
 
     Form& F() { return form; }
@@ -1237,7 +1262,7 @@ void MainWindow::update() {
 void MainWindow::exclude() { exclude_from_capture(form.hwnd, true); }
 
 void MainWindow::toggle_hidden() {
-    if (!w(ID_KEYS)->checked) {                                // the keys work only in the window: hiding it would lose it, it is minimised
+    if (!w(ID_KEYS)->checked || !hide_key) {                   // the keys work only in the window: hiding it would lose it, it is minimised
         ShowWindow(form.hwnd, IsIconic(form.hwnd) ? SW_RESTORE : SW_MINIMIZE);
         return;
     }
@@ -1252,9 +1277,13 @@ void MainWindow::toggle_hidden() {
 
 void MainWindow::register_keys(bool on) {
     wstring failed;
+    hide_key = false;
     for (int i = 1; i <= 3; ++i) {
         UnregisterHotKey(form.hwnd, i);
-        if (on && !RegisterHotKey(form.hwnd, i, MOD_NOREPEAT, KEY_VK[i])) failed += (failed.empty() ? L"" : L", ") + wstring(KEY_NAME[i]);
+        if (!on) continue;
+        bool got = RegisterHotKey(form.hwnd, i, MOD_NOREPEAT, KEY_VK[i]) != 0;
+        if (!got) failed += (failed.empty() ? L"" : L", ") + wstring(KEY_NAME[i]);
+        if (i == 3) hide_key = got;
     }
     if (!failed.empty()) set_status(L"Another program already uses " + failed + L": use the buttons for it.");
 }
@@ -1273,7 +1302,7 @@ void MainWindow::edit_card(int i) {
     Card c = cards[i];
     if (card_dialog(form.hwnd, i == 0 ? L"Intro of the video" : L"Outro of the video", c, vw, vh, presets, [this](const Presets& p) {
             presets = p;
-            save_presets(p);
+            if (!save_presets(p)) MessageBoxW(GetActiveWindow(), L"The presets could not be saved.", APP_NAME, MB_OK | MB_ICONWARNING);
         })) {
         cards[i] = c;
         int base = i == 0 ? ID_INTRO_K : ID_OUTRO_K;
@@ -1363,6 +1392,7 @@ void MainWindow::tick() {
     wstring snd;
     if (rec->audio) snd = rec->audio->ok ? L", with sound" : L", no sound card";
     if (rec->mic) snd += rec->mic->ok ? L", with the microphone" : L", microphone not available";
+    if ((rec->audio && rec->audio->lost) || (rec->mic && rec->mic->lost)) snd += L", SOUND DEVICE LOST";
     wstring enc = rec->live_encoder == "cpu" ? L"" : L", graphics card";
     wstring sz = size_text(rec->disk_bytes());
     set_status(L"  " + clock_text(s) + L"   " + sz + snd + enc, L"REC");
@@ -1376,6 +1406,7 @@ void MainWindow::stop_recording() {
     KillTimer(form.hwnd, 1);
     KillTimer(form.hwnd, 2);
     click_watch = false;
+    if ((r->audio && r->audio->lost) || (r->mic && r->mic->lost)) note += L"  A sound device was lost during the recording.";
     // the intro and the outro: the card drawn at the size of the video
     for (int i = 0; i < 2; ++i) {
         int base = i == 0 ? ID_INTRO_K : ID_OUTRO_K;
@@ -1421,8 +1452,10 @@ void MainWindow::saved() {
     layout();
     if (quit_after) {
         quit_after = false;
-        PostMessageW(form.hwnd, WM_CLOSE, 0, 0);
-        return;
+        if (!done_path.empty()) {                              // a failure stays on screen, to be read
+            PostMessageW(form.hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
     }
     if (!IsWindowVisible(form.hwnd)) {
         ShowWindow(form.hwnd, SW_SHOW);
@@ -1458,6 +1491,7 @@ void MainWindow::action(Widget& wd) {
             edit_card(1);
             break;
         case ID_DIR_BTN: {
+            ModalGuard guard;                                  // F5 does nothing while the folder is being chosen
             IFileOpenDialog* dlg = nullptr;
             if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg)))) {
                 DWORD o = 0;
@@ -1562,17 +1596,22 @@ void MainWindow::save_settings() {
     Widget* l = w(ID_APPS);
     for (size_t i = 0; i < wins.size() && i < l->checks.size(); ++i)
         if (l->checks[i]) apps += (apps.empty() ? "" : "\n") + U(wins[i].title);
-    ini.set("apps", apps);
+    bool any_open = false;                                     // the ticked applications are not running this time: the list is kept
+    for (auto& t : split_lines(ini.get("apps")))
+        for (auto& wi : wins) any_open = any_open || (!t.empty() && wi.title == t);
+    if (!apps.empty() || any_open) ini.set("apps", apps);
     ini.set_bool("sound", w(ID_SOUND)->checked);
     ini.set_bool("cursor", w(ID_CURSOR)->checked);
     ini.set_bool("clicks", w(ID_CLICKS)->checked);
     ini.set("quality", PROFILES[std::max(0, w(ID_QUALITY)->sel)].key);
-    ini.set_bool("webcam", w(ID_CAM_K)->checked);
+    if (w(ID_CAM)->item_text() != L"no camera found") ini.set_bool("webcam", w(ID_CAM_K)->checked);          // unplugged: the choice is kept
     static const char* corners[4] = {"bl", "br", "tl", "tr"};
     ini.set("corner", corners[std::max(0, std::min(3, w(ID_CORNER)->sel))]);
-    ini.set_bool("mic", w(ID_MIC_K)->checked);
-    if (w(ID_MIC)->enabled) ini.set("mic_device", U(w(ID_MIC)->item_text()));
-    if (w(ID_CAM)->enabled) ini.set("cam", U(w(ID_CAM)->item_text()));
+    if (w(ID_MIC)->item_text() != L"no microphone found") {
+        ini.set_bool("mic", w(ID_MIC_K)->checked);
+        if (!w(ID_MIC)->item_text().empty()) ini.set("mic_device", U(w(ID_MIC)->item_text()));
+    }
+    if (w(ID_CAM)->item_text() != L"no camera found" && !w(ID_CAM)->item_text().empty()) ini.set("cam", U(w(ID_CAM)->item_text()));
     const char* names[2] = {"intro", "outro"};
     for (int i = 0; i < 2; ++i) {
         int base = i == 0 ? ID_INTRO_K : ID_OUTRO_K;
@@ -1587,15 +1626,23 @@ void MainWindow::save_settings() {
 
 bool MainWindow::on_close() {
     if (busy) {
+        ModalGuard guard;
         MessageBoxW(form.hwnd, L"The video is starting or being saved: wait a moment before quitting.", APP_NAME, MB_OK | MB_ICONINFORMATION);
         return false;
     }
     if (rec) {
-        if (MessageBoxW(form.hwnd, L"A recording is running. Stop it and save it before quitting?", APP_NAME, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        int answer;
+        {
+            ModalGuard guard;                                  // F6 does nothing while the question is open
+            answer = MessageBoxW(form.hwnd, L"A recording is running. Stop it and save it before quitting?", APP_NAME, MB_YESNO | MB_ICONQUESTION);
+        }
+        if (answer != IDYES) return false;
+        if (rec || busy) {                                     // else it ended by itself while the question was open
             quit_after = true;
             stop_recording();                                  // the window closes by itself when the video is saved
+            return false;
         }
-        return false;
+        if (last.empty()) return false;
     }
     save_settings();
     register_keys(false);
@@ -1664,6 +1711,14 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
         case WM_CLOSE:
             if (on_close()) DestroyWindow(form.hwnd);
             return 0;
+        case WM_ENDSESSION:                                    // Windows shuts down: the settings now, a recording is found again at the next start
+            if (wp) save_settings();
+            return 0;
+        case WM_APP_KEPT: {
+            std::unique_ptr<wstring> dir((wstring*)lp);
+            set_status(L"An interrupted recording was kept in " + *dir);
+            return 0;
+        }
         case WM_DPICHANGED: {
             form.set_dpi(HIWORD(wp));
             RECT* r = (RECT*)lp;
@@ -1765,7 +1820,6 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
             }
             return 0;
         }
-        std::thread(purge_stale_temp).detach();
     }
     MainWindow* mw = new MainWindow();
     mw->ffmpeg = find_ffmpeg();
@@ -1792,8 +1846,13 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
     mw->refresh_windows();
     mw->layout();
     mw->update();
-    if (mw->ffmpeg.empty()) mw->set_status(L"ffmpeg.exe was not found: the recording is not possible.");
     mw->register_keys(mw->w(ID_KEYS)->checked);
+    if (mw->ffmpeg.empty()) mw->set_status(L"ffmpeg.exe was not found: the recording is not possible.");
+    if (shot_path.empty())
+        std::thread([hw] {
+            fs::path kept = purge_stale_temp();
+            if (!kept.empty()) PostMessageW(hw, WM_APP_KEPT, 0, (LPARAM) new wstring(kept.wstring()));
+        }).detach();
     ShowWindow(hw, show);
     UpdateWindow(hw);
     if (shot_path.rfind(L"click:", 0) == 0) {                  // tests: real mouse messages on the main window, then what became of the boxes

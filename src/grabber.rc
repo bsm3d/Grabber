@@ -4,8 +4,8 @@
 1 24 "grabber.manifest"
 
 1 VERSIONINFO
-FILEVERSION 1,2,0,0
-PRODUCTVERSION 1,2,0,0
+FILEVERSION 1,2,1,0
+PRODUCTVERSION 1,2,1,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -15,12 +15,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Benoit Saint-Moulin"
       VALUE "FileDescription", "Grabber, a small screen recorder"
-      VALUE "FileVersion", "1.2.0"
+      VALUE "FileVersion", "1.2.1"
       VALUE "InternalName", "Grabber"
       VALUE "LegalCopyright", "Copyright 2026 Benoit Saint-Moulin"
       VALUE "OriginalFilename", "Grabber.exe"
       VALUE "ProductName", "Grabber"
-      VALUE "ProductVersion", "1.2.0"
+      VALUE "ProductVersion", "1.2.1"
     END
   END
   BLOCK "VarFileInfo"

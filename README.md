@@ -14,7 +14,7 @@ Part of the tools of [bsm3d.com](https://www.bsm3d.com).
 
 Get the latest version on the [Releases page](https://github.com/bsm3d/Grabber/releases/latest):
 
-- `Grabber-x.y.z-Setup.exe`: the installer (per user by default, no administrator rights needed).
+- `Grabber-x.y.z-Setup.exe`: the installer (into Program Files by default).
 - `Grabber-x.y.z-portable.zip`: unzip and run `Grabber.exe`, nothing to install.
 
 ffmpeg is included in both. Windows 10 or later, 64 bit.
@@ -31,13 +31,15 @@ The three keys work from any program, so the tool can be hidden while you record
 
 ## Features
 
-- **What to record**: a zone you drag on the screen, a whole screen, a window, or several applications at once (the video shows the program in front and black while something else is in front, so the desktop is never in the video).
+- **What to record**: a zone you drag on the screen, a whole screen, a window, or several applications at once (the video shows the program in front and black while another program or the desktop is in front; it is cut from the screen, so a notification or an always-on-top window over it is recorded too).
 - **Compression**: Streaming (light file), Web (balanced) or Full HD (best quality). All record at 30 images per second, at 1920 x 1080 at most (a bigger picture is shrunk to fit, never enlarged).
 - **Sound**: the sound of the PC, and optionally your microphone, mixed together. With speakers the microphone can pick up the PC sound: use headphones.
 - **Webcam**: shown small in the corner of your choice, 10 pixels from the edges.
 - **Show the clicks**: a circle opens where the mouse is clicked (yellow for the left button, blue for the right one).
 - **Intro and outro**: a text or an image, 1 to 15 seconds, before and after the recording.
 - **Encoding**: automatic. The graphics card is used when it can (NVIDIA, Intel, AMD or the Windows encoder), the processor otherwise, and it takes over by itself if the graphics card fails.
+
+If the saving fails, or Grabber or Windows stops during a recording, the pieces are kept in a `grabber_kept_*` folder of the Windows temporary folder.
 
 A window is recorded as its rectangle on the screen, brought to the front when the recording starts: it must stay where it is, and nothing should be put in front of it.
 

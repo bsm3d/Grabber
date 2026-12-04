@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Small helpers for strings (UTF-8 and UTF-16), formatting, text file writing, JSON and INI settings, and processes.
 
 #include "grabber.h"
@@ -82,16 +82,20 @@ vector<wstring> split_lines(const string& utf8) {
     return out;
 }
 
-void write_text_file(const fs::path& p, const string& utf8) {
+bool write_text_file(const fs::path& p, const string& utf8) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
     fs::path tmp = p;
     tmp += L".tmp";
     FILE* f = _wfopen(tmp.c_str(), L"wb");
-    if (!f) return;
-    fwrite(utf8.data(), 1, utf8.size(), f);
-    fclose(f);
-    MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!f) return false;
+    bool ok = fwrite(utf8.data(), 1, utf8.size(), f) == utf8.size();
+    ok = fclose(f) == 0 && ok;                                 // a full disk shows here: the good file is not replaced by a cut one
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
 bool read_text_file(const fs::path& p, string& out) {

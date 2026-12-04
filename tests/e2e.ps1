@@ -1,6 +1,6 @@
 ﻿# Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.2.0
+# Version du fichier : 1.2.1
 # Fonction du fichier : End to end test script that runs Grabber.exe against test windows and checks pixels and recordings.
 
 # End to end checks of Grabber.exe, with test windows of our own (nothing of the real desktop is kept: only pixels of the test windows are measured).

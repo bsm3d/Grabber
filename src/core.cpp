@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Recording engine: captures a screen, zone, window or several applications with ffmpeg and WASAPI sound, then encodes the final MP4.
 
 // The video goes to a temporary file, the sound to a WAV on the same clock. On stop both are joined into one MP4, encoded once more, then the temporaries are deleted.
@@ -172,7 +172,7 @@ vector<wstring> webcams(const wstring& ffmpeg) {
             kind = line.substr(par + 1, line.size() - par - 2);
             has_kind = true;
         }
-        if (((has_kind && kind == "video") || (!has_kind && section == "video")) && std::find(names.begin(), names.end(), name) == names.end())
+        if (((has_kind && kind.find("video") != string::npos) || (!has_kind && section == "video")) && std::find(names.begin(), names.end(), name) == names.end())
             names.push_back(name);
     }
     return names;
@@ -343,8 +343,34 @@ void AudioTrack::stop() {
     if (th_.joinable()) th_.join();
 }
 
-static void put_le(FILE* f, unsigned v, int n) {
-    for (int i = 0; i < n; ++i) fputc((v >> (8 * i)) & 0xFF, f);
+static void put_le(FILE* f, unsigned long long v, int n) {
+    for (int i = 0; i < n; ++i) fputc((int)((v >> (8 * i)) & 0xFF), f);
+}
+
+// the WAV header, 80 bytes: room is kept for 64-bit sizes (RF64), a plain header cannot count more than 4 GB of sound
+static const int WAV_HEAD = 80;
+static void wav_header(FILE* f, unsigned long long data_len, int rate, int oc) {
+    unsigned long long riff_len = data_len + WAV_HEAD - 8;
+    bool big = riff_len > 0xFFFFFFFFull;
+    fwrite(big ? "RF64" : "RIFF", 1, 4, f);
+    put_le(f, big ? 0xFFFFFFFFull : riff_len, 4);
+    fwrite("WAVE", 1, 4, f);
+    fwrite(big ? "ds64" : "JUNK", 1, 4, f);
+    put_le(f, 28, 4);
+    put_le(f, big ? riff_len : 0, 8);
+    put_le(f, big ? data_len : 0, 8);
+    put_le(f, big ? data_len / (oc * 2) : 0, 8);
+    put_le(f, 0, 4);
+    fwrite("fmt ", 1, 4, f);
+    put_le(f, 16, 4);
+    put_le(f, 1, 2);
+    put_le(f, oc, 2);
+    put_le(f, rate, 4);
+    put_le(f, rate * oc * 2, 4);
+    put_le(f, oc * 2, 2);
+    put_le(f, 16, 2);
+    fwrite("data", 1, 4, f);
+    put_le(f, big ? 0xFFFFFFFFull : data_len, 4);
 }
 
 void AudioTrack::run() {
@@ -389,7 +415,7 @@ void AudioTrack::run() {
     wf = nullptr;
     FILE* f = _wfopen(path.c_str(), L"wb");
     if (!f) return fail(L"cannot write the sound file");
-    for (int i = 0; i < 44; ++i) fputc(0, f);                  // the header is written at the end, when the length is known
+    for (int i = 0; i < WAV_HEAD; ++i) fputc(0, f);            // the header is written at the end, when the length is known
     if (FAILED(cl->Start())) {
         fclose(f);
         return fail(L"the sound device did not start");
@@ -415,7 +441,8 @@ void AudioTrack::run() {
         bool stopping = stop_;
         bool got = false;
         UINT32 n = 0;
-        while (SUCCEEDED(cap->GetNextPacketSize(&n)) && n > 0) {
+        HRESULT hr = S_OK;
+        while (SUCCEEDED(hr = cap->GetNextPacketSize(&n)) && n > 0) {
             BYTE* data = nullptr;
             UINT32 fr = 0;
             DWORD flags = 0;
@@ -450,6 +477,7 @@ void AudioTrack::run() {
             frames_out += fr;
             cap->ReleaseBuffer(fr);
         }
+        if (FAILED(hr)) lost = true;                           // unplugged or changed: silence from here, and the window says so
         long long want = (long long)((now() - t0) * rate);
         if (want - (long long)frames_out > rate / 20) {        // more than 50 ms behind: nothing was playing, write silence
             vector<short> z((size_t)(want - frames_out) * oc, 0);
@@ -460,20 +488,8 @@ void AudioTrack::run() {
         Sleep(10);
     }
     cl->Stop();
-    unsigned data_len = (unsigned)(frames_out * oc * 2);
     fseek(f, 0, SEEK_SET);
-    fwrite("RIFF", 1, 4, f);
-    put_le(f, 36 + data_len, 4);
-    fwrite("WAVEfmt ", 1, 8, f);
-    put_le(f, 16, 4);
-    put_le(f, 1, 2);
-    put_le(f, oc, 2);
-    put_le(f, rate, 4);
-    put_le(f, rate * oc * 2, 4);
-    put_le(f, oc * 2, 2);
-    put_le(f, 16, 2);
-    fwrite("data", 1, 4, f);
-    put_le(f, data_len, 4);
+    wav_header(f, frames_out * oc * 2, rate, oc);
     fclose(f);
 }
 
@@ -540,15 +556,23 @@ unsigned long long Recording::disk_bytes() const {
 
 bool Recording::alive() const { return proc_.process && WaitForSingleObject(proc_.process, 0) == WAIT_TIMEOUT; }
 
+static double clock_at(const string& text, size_t at) {
+    int h = 0, m = 0;
+    double s = 0;
+    return sscanf(text.c_str() + at, "%d:%d:%lf", &h, &m, &s) == 3 ? h * 3600.0 + m * 60.0 + s : 0;
+}
+
 // the length of a media file, in seconds (0 when it cannot be read): ffmpeg prints it
 static double media_duration(const wstring& ffmpeg, const fs::path& file) {
     string so, se;
     run_capture({ffmpeg, L"-hide_banner", L"-i", file.wstring()}, so, se, 30000);
     size_t i = se.find("Duration: ");
-    int h = 0, m = 0;
-    double s = 0;
-    if (i == string::npos || sscanf(se.c_str() + i + 10, "%d:%d:%lf", &h, &m, &s) != 3) return 0;
-    return h * 3600.0 + m * 60.0 + s;
+    double d = i == string::npos ? 0 : clock_at(se, i + 10);
+    if (d > 0) return d;
+    // a piece cut short (ffmpeg killed) states no length: its packets are read through, the last time is its length
+    run_capture({ffmpeg, L"-hide_banner", L"-nostdin", L"-i", file.wstring(), L"-map", L"0:v:0", L"-c", L"copy", L"-f", L"null", L"-"}, so, se, 120000);
+    i = se.rfind("time=");
+    return i == string::npos ? 0 : clock_at(se, i + 5);
 }
 
 double Recording::elapsed() const {
@@ -749,10 +773,11 @@ bool Recording::start() {
         vector<wstring> cmd = base;
         add(cmd, video_args(key, 20, "veryfast", nullptr, nullptr, true));
         add(cmd, {"-pix_fmt", pix_fmt(key), "-progress", "pipe:1", "-stats_period", "0.05", "-nostats"});
-        // pieces of ten minutes in the temporary folder: a long recording is never one huge file, and they are put together when saving
+        // pieces of two minutes in the temporary folder: a long recording is never one huge file, and they are put together when saving
         wchar_t sg[16];                                        // tests: GRABBER_SEGMENT seconds
         string seg_time = GetEnvironmentVariableW(L"GRABBER_SEGMENT", sg, 16) > 0 ? U(sg) : "120";
-        add(cmd, {"-flush_packets", "1", "-f", "segment", "-segment_time", seg_time, "-segment_format", "matroska", "-reset_timestamps", "1"});
+        add(cmd, {"-f", "segment", "-segment_time", seg_time, "-segment_format", "matroska", "-reset_timestamps", "1"});
+        add(cmd, {"-segment_format_options", "flush_packets=1:cluster_time_limit=1000"});    // on the disk every second: a killed ffmpeg loses one
         cmd.push_back(video_.wstring());
         if (!spawn(cmd, proc_, true, true, true)) {
             set_error(L"ffmpeg could not start");
@@ -1013,7 +1038,7 @@ wstring Recording::stop_and_save() {
         }
     }
     bool failed = rc != 0 || !fs::is_regular_file(out, ec);
-    if (failed && fs::is_regular_file(main, ec)) {             // the recording is kept, not thrown away with the temporary files
+    if (failed) {                                              // the recording is kept, not thrown away with the temporary files
         fs::path keep = dir.parent_path() / (L"grabber_kept_" + W(stamp).substr(8, 15));
         std::error_code e2;
         fs::rename(dir, keep, e2);
@@ -1099,18 +1124,52 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
     return cmd;
 }
 
-// the temporary folders of the recordings whose program no longer runs (a crash, a power cut); the ones that keep a recording are named grabber_kept_*
-void purge_stale_temp() {
+// the program of a temporary folder named grabber<pid>_<number>, 0 for any other folder
+static DWORD temp_pid(const wstring& n) {
+    if (n.rfind(L"grabber", 0) != 0) return 0;
+    size_t i = 7, u;
+    while (i < n.size() && iswdigit(n[i])) ++i;
+    if (i == 7 || i >= n.size() || n[i] != L'_') return 0;
+    u = ++i;
+    while (i < n.size() && iswdigit(n[i])) ++i;
+    return i == u || i != n.size() ? 0 : (DWORD)_wtoi(n.c_str() + 7);
+}
+
+static bool has_video(const fs::path& d) {
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(d, ec)) {
+        std::error_code e2;
+        if (e.path().filename().wstring().rfind(L"video_", 0) == 0 && e.path().extension() == L".mkv" && e.file_size(e2) > 0 && !e2) return true;
+    }
+    return false;
+}
+
+// the temporary folders of the programs that no longer run (a crash, a power cut, a shutdown). One that holds video is never deleted:
+// it is renamed grabber_kept_*, and the last one renamed is returned
+fs::path purge_stale_temp() {
     wchar_t t[MAX_PATH];
     GetTempPathW(MAX_PATH, t);
     std::error_code ec;
+    vector<fs::path> stale;
     for (auto& e : fs::directory_iterator(t, ec)) {
-        wstring n = e.path().filename().wstring();
-        if (n.rfind(L"grabber", 0) != 0 || n.size() < 9 || !iswdigit(n[7]) || !e.is_directory(ec)) continue;
-        DWORD pid = (DWORD)_wtoi(n.c_str() + 7);
+        std::error_code e2;
+        DWORD pid = temp_pid(e.path().filename().wstring());
+        if (!pid || !e.is_directory(e2)) continue;
         HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
         bool running = h && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
         if (h) CloseHandle(h);
-        if (!running) fs::remove_all(e.path(), ec);
+        if (!running) stale.push_back(e.path());
     }
+    fs::path kept;
+    for (auto& d : stale) {
+        std::error_code e2;
+        if (!has_video(d)) {
+            fs::remove_all(d, e2);
+            continue;
+        }
+        fs::path to = d.parent_path() / (L"grabber_kept_" + d.filename().wstring().substr(7));
+        fs::rename(d, to, e2);
+        if (!e2) kept = to;
+    }
+    return kept;
 }

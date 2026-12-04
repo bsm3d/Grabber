@@ -1,10 +1,10 @@
 ﻿; Grabber
 ; © Benoit Saint-Moulin - 2026
-; Version du fichier : 1.2.0
+; Version du fichier : 1.2.1
 ; Fonction du fichier : Inno Setup script that packs the Grabber distribution folder into a per-user installer with version and icons.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.2.1"
 #endif
 #define AppName "Grabber"
 #define AppExe "Grabber.exe"
@@ -22,8 +22,8 @@ AppPublisher=Benoit Saint-Moulin
 AppPublisherURL=https://www.bsm3d.com
 AppSupportURL=https://github.com/bsm3d/Grabber/
 AppUpdatesURL=https://github.com/bsm3d/Grabber/releases
-; per user, no administrator rights needed
-PrivilegesRequired=lowest
+; into Program Files; the dialog still offers an install for one user only
+PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={autopf}\Grabber
 DefaultGroupName={#AppName}

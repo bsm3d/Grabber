@@ -1,12 +1,13 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.0
+// Version du fichier : 1.2.1
 // Fonction du fichier : Draws the title cards of the intro and outro of a recording with GDI+, including its startup and shutdown.
 
 #include "grabber.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
+#include <shlwapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -104,13 +105,40 @@ wstring card_summary(const Card& c) {
 
 static Color gc(COLORREF c, int a = 255) { return Color((BYTE)a, GetRValue(c), GetGValue(c), GetBValue(c)); }
 
-void* load_gdip_image(const wstring& path) {
-    Image* im = Image::FromFile(path.c_str());
-    if (!im || im->GetLastStatus() != Ok) {
-        delete im;
-        return nullptr;
+// a picture decoded from memory into its own bitmap: nothing keeps the file open
+static Bitmap* decode_image(const string& bytes) {
+    if (bytes.empty()) return nullptr;
+    IStream* st = SHCreateMemStream((const BYTE*)bytes.data(), (UINT)bytes.size());
+    if (!st) return nullptr;
+    Bitmap* copy = nullptr;
+    {
+        Image im(st);
+        int w = im.GetLastStatus() == Ok ? (int)im.GetWidth() : 0, h = w ? (int)im.GetHeight() : 0;
+        if (w > 0 && h > 0) {
+            copy = new Bitmap(w, h, PixelFormat32bppARGB);
+            Graphics g(copy);
+            g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+            if (copy->GetLastStatus() != Ok || g.DrawImage(&im, Rect(0, 0, w, h)) != Ok) {
+                delete copy;
+                copy = nullptr;
+            }
+        }
     }
-    return im;
+    st->Release();
+    return copy;
+}
+
+void* load_gdip_image(const wstring& path) {
+    string bytes, err;
+    if (!read_text_file(path, bytes)) return nullptr;
+    Bitmap* im = decode_image(bytes);
+    if (!im) {                                                 // a format GDI+ does not read (WebP): ffmpeg turns it into a PNG
+        wstring ff = find_ffmpeg();
+        if (!ff.empty() && run_capture({ff, L"-v", L"error", L"-i", path, L"-frames:v", L"1", L"-f", L"image2pipe", L"-c:v", L"png", L"-"}, bytes, err, 30000) == 0)
+            im = decode_image(bytes);
+    }
+    return (Image*)im;
 }
 
 void free_gdip(void* p) { delete (Image*)p; }
@@ -128,11 +156,16 @@ void* render_card(int w, int h, const Card& c) {
         static std::mutex img_mu;                              // the picture is decoded once, not at each key typed in the editor
         static wstring img_path;
         static Image* img_keep = nullptr;
+        static unsigned long long img_time = 0;
         std::lock_guard<std::mutex> lk(img_mu);
-        if (!img_keep || img_path != W(c.img)) {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};                         // the standard library only counts whole seconds here
+        GetFileAttributesExW(W(c.img).c_str(), GetFileExInfoStandard, &fa);
+        unsigned long long when = (unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime;
+        if (img_path != W(c.img) || img_time != when) {
             free_gdip(img_keep);
             img_keep = (Image*)load_gdip_image(W(c.img));
             img_path = W(c.img);
+            img_time = when;
         }
         Image* pic = img_keep;
         if (pic) {
@@ -159,7 +192,7 @@ void* render_card(int w, int h, const Card& c) {
         FontFamily& fam = *fam_own;
         int style = (c.bold ? FontStyleBold : 0) | (c.italic ? FontStyleItalic : 0);
         StringFormat sf(StringFormat::GenericTypographic());
-        sf.SetFormatFlags(sf.GetFormatFlags() & ~StringFormatFlagsNoWrap);
+        sf.SetFormatFlags(sf.GetFormatFlags() & ~(StringFormatFlagsNoWrap | StringFormatFlagsLineLimit));    // LineLimit: tall fonts drew nothing
         sf.SetAlignment(c.align == "left" ? StringAlignmentNear : c.align == "right" ? StringAlignmentFar : StringAlignmentCenter);
         sf.SetLineAlignment(StringAlignmentCenter);
         RectF bounds;
