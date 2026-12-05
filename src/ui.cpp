@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.1
+// Version du fichier : 1.3.0
 // Fonction du fichier : Implementation of Grabber's windows: main window, card editor, about box, zone picker and click circles.
 
 #include "toolkit.h"
@@ -21,7 +21,7 @@ using namespace Gdiplus;
 
 static const wchar_t* RIPPLE_CLASS = L"GrabberRipple";
 static const wchar_t* PICKER_CLASS = L"GrabberPicker";
-static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4;
+static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4, WM_APP_TRAY = WM_APP + 5;
 static const int KEY_VK[4] = {0, VK_F5, VK_F6, VK_F11};
 static const wchar_t* KEY_NAME[4] = {L"", L"F5", L"F6", L"F11"};
 
@@ -918,6 +918,31 @@ enum {
     ID_FOLDER, ID_ABOUT, ID_KEYS
 };
 
+// ------------------------------------------------------------------------------------------------ the icon beside the clock
+enum TrayState { TRAY_READY, TRAY_REC, TRAY_PAUSE, TRAY_BUSY, TRAY_STATES };
+static const COLORREF TRAY_COLOR[TRAY_STATES] = {RGB(34, 197, 94), RGB(232, 40, 40), RGB(255, 150, 0), RGB(150, 150, 150)};
+
+// a round dot with a dark rim, seen on a light taskbar as on a dark one
+static Bitmap* dot_bitmap(COLORREF c, int size) {
+    Bitmap* b = new Bitmap(size, size, PixelFormat32bppARGB);
+    Graphics g(b);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    REAL m = size / 8.f, d = size - 2 * m;
+    SolidBrush fill(Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
+    Pen rim(Color(170, 0, 0, 0), std::max(1.f, size / 16.f));
+    g.FillEllipse(&fill, m, m, d, d);
+    g.DrawEllipse(&rim, m, m, d, d);
+    return b;
+}
+
+static HICON dot_icon(COLORREF c) {
+    std::unique_ptr<Bitmap> b(dot_bitmap(c, std::max(16, GetSystemMetrics(SM_CXSMICON))));
+    HICON h = nullptr;
+    b->GetHICON(&h);
+    return h;
+}
+
 struct MainWindow : FormWindow {
     Ini ini;
     wstring ffmpeg;
@@ -934,6 +959,9 @@ struct MainWindow : FormWindow {
     bool click_watch = false, prev_down[2] = {false, false};
     bool hide_key = false;                                     // F11 is registered: a hidden window can come back
     bool testing = false;
+    bool tray_on = false;
+    int tray_state = -1;                                       // what the icon shows now
+    HICON tray_icons[TRAY_STATES] = {};
 
     Form& F() { return form; }
     Widget* w(int id) { return form.get(id); }
@@ -953,6 +981,11 @@ struct MainWindow : FormWindow {
     void mode_changed();
     void set_status(const wstring& text, const wstring& red = L"");
     void start_recording();
+    void record_or_pause();
+    void tray_show();
+    void tray_update();
+    void tray_remove();
+    void show_again();
     void started(bool ok);
     void tick();
     void stop_recording();
@@ -1121,7 +1154,7 @@ void MainWindow::layout() {
         Widget* s = w(ID_STATUS);
         HDC dc = GetDC(form.hwnd);
         HGDIOBJ old = SelectObject(dc, form.font());
-        RECT m = {0, 0, f.px(IW) - (s->red.empty() ? 0 : f.px(48)), 0};
+        RECT m = {0, 0, f.px(IW) - (s->red.empty() ? 0 : f.px(64)), 0};
         wstring t = s->text.empty() ? L" " : s->text;
         DrawTextW(dc, t.c_str(), (int)t.size(), &m, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
         SelectObject(dc, old);
@@ -1240,7 +1273,8 @@ void MainWindow::mode_changed() {
 void MainWindow::update() {
     bool recording = rec != nullptr, b = busy;
     w(ID_ZONE_LBL)->text = have_zone ? fmt_w("%d x %d  at %d, %d", zone.w, zone.h, zone.x, zone.y) : L"no zone yet";
-    w(ID_REC)->enabled = !ffmpeg.empty() && !recording && !b && target().kind != Target::NONE;
+    w(ID_REC)->enabled = !b && (recording || (!ffmpeg.empty() && target().kind != Target::NONE));
+    w(ID_REC)->text = !recording ? L"Record   F5" : rec->paused() ? L"Resume   F5" : L"Pause   F5";
     w(ID_STOP)->enabled = recording && !b;
     bool free = !recording && !b;
     for (int id : {ID_R_ZONE, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_SOUND, ID_CURSOR, ID_CLICKS,
@@ -1256,7 +1290,57 @@ void MainWindow::update() {
     w(ID_ABOUT)->enabled = free;                               // a box open while the video is saved would hold the closing of the program
     w(ID_PLAY)->visible = !last.empty();
     w(ID_FOLDER)->visible = !last.empty();
+    tray_update();
     form.redraw();
+}
+
+void MainWindow::tray_show() {
+    for (int i = 0; i < TRAY_STATES; ++i) tray_icons[i] = dot_icon(TRAY_COLOR[i]);
+    tray_on = true;
+    tray_state = -1;
+    tray_update();
+}
+
+void MainWindow::tray_update() {
+    if (!tray_on) return;
+    int st = busy ? TRAY_BUSY : rec ? (rec->paused() ? TRAY_PAUSE : TRAY_REC) : ffmpeg.empty() ? TRAY_BUSY : TRAY_READY;
+    const wchar_t* tip = busy ? (starting ? L"Grabber: starting..." : L"Grabber: saving...")
+                         : st == TRAY_REC ? L"Grabber: recording"
+                         : st == TRAY_PAUSE ? L"Grabber: paused"
+                         : st == TRAY_READY ? L"Grabber: ready" : L"Grabber: ffmpeg.exe was not found";
+    if (st == tray_state) return;
+    NOTIFYICONDATAW n{};
+    n.cbSize = sizeof n;
+    n.hWnd = form.hwnd;
+    n.uID = 1;
+    n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    n.uCallbackMessage = WM_APP_TRAY;
+    n.hIcon = tray_icons[st];
+    wcsncpy(n.szTip, tip, ARRAYSIZE(n.szTip) - 1);
+    // not there yet, or the taskbar was started again: it is added
+    bool ok = tray_state >= 0 && Shell_NotifyIconW(NIM_MODIFY, &n);
+    if (!ok) ok = Shell_NotifyIconW(NIM_ADD, &n) != FALSE;
+    tray_state = ok ? st : -1;
+    trace(::F("tray %d %d %s", st, (int)ok, U(tip).c_str()));
+}
+
+void MainWindow::tray_remove() {
+    if (!tray_on) return;
+    NOTIFYICONDATAW n{};
+    n.cbSize = sizeof n;
+    n.hWnd = form.hwnd;
+    n.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &n);
+    tray_on = false;
+    for (HICON& h : tray_icons)
+        if (h) DestroyIcon(h);
+}
+
+void MainWindow::show_again() {
+    if (g_modal > 0) return;                                   // a dialog or the zone picker is open
+    ShowWindow(form.hwnd, IsIconic(form.hwnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(form.hwnd);
+    exclude();
 }
 
 void MainWindow::exclude() { exclude_from_capture(form.hwnd, true); }
@@ -1291,7 +1375,7 @@ void MainWindow::register_keys(bool on) {
 void MainWindow::hotkey(int id) {
     trace(::F("hotkey %d rec=%d busy=%d enabled=%d", id, rec != nullptr, (int)busy, (int)w(ID_REC)->enabled));
     if (g_modal > 0) return;                                   // a dialog or the zone picker is open
-    if (id == 1) start_recording();
+    if (id == 1) record_or_pause();
     else if (id == 2) stop_recording();
     else if (id == 3) toggle_hidden();
 }
@@ -1310,6 +1394,19 @@ void MainWindow::edit_card(int i) {
         w(base)->checked = card_summary(c) != L"(empty)";
         form.redraw();
     }
+}
+
+// F5 and its button: starts, then pauses and resumes
+void MainWindow::record_or_pause() {
+    if (busy) return;
+    if (!rec) {
+        start_recording();
+        return;
+    }
+    rec->pause(!rec->paused());
+    trace(::F("paused %d", (int)rec->paused()));
+    tick();
+    update();
 }
 
 void MainWindow::start_recording() {
@@ -1395,8 +1492,9 @@ void MainWindow::tick() {
     if ((rec->audio && rec->audio->lost) || (rec->mic && rec->mic->lost)) snd += L", SOUND DEVICE LOST";
     wstring enc = rec->live_encoder == "cpu" ? L"" : L", graphics card";
     wstring sz = size_text(rec->disk_bytes());
-    set_status(L"  " + clock_text(s) + L"   " + sz + snd + enc, L"REC");
-    SetWindowTextW(form.hwnd, (L"REC " + clock_text(s) + L" - " + sz + L" - " + APP_NAME).c_str());
+    const wchar_t* tag = rec->paused() ? L"PAUSE" : L"REC";
+    set_status(L"  " + clock_text(s) + L"   " + sz + snd + enc, tag);
+    SetWindowTextW(form.hwnd, (wstring(tag) + L" " + clock_text(s) + L" - " + sz + L" - " + APP_NAME).c_str());
 }
 
 void MainWindow::stop_recording() {
@@ -1521,7 +1619,7 @@ void MainWindow::action(Widget& wd) {
             break;
         }
         case ID_REC:
-            start_recording();
+            record_or_pause();
             break;
         case ID_STOP:
             stop_recording();
@@ -1651,7 +1749,16 @@ bool MainWindow::on_close() {
 
 LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
     handled = true;
+    static const UINT taskbar_back = RegisterWindowMessageW(L"TaskbarCreated");        // Explorer was started again: its icons are gone
+    if (m == taskbar_back) {
+        tray_state = -1;
+        tray_update();
+        return 0;
+    }
     switch (m) {
+        case WM_APP_TRAY:
+            if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) show_again();
+            return 0;
         case WM_HOTKEY:
             hotkey((int)wp);
             return 0;
@@ -1661,7 +1768,7 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
             } else if (wp == 2 && click_watch) {
                 for (int i = 0; i < 2; ++i) {
                     bool down = (GetAsyncKeyState(i == 0 ? VK_LBUTTON : VK_RBUTTON) & 0x8000) != 0;
-                    if (down && !prev_down[i]) {
+                    if (down && !prev_down[i] && !(rec && rec->paused())) {
                         POINT p = cursor_pos();
                         spawn_ripple(p.x, p.y, i == 1);
                     }
@@ -1702,7 +1809,7 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
             if (!w(ID_KEYS)->checked) {
                 int id = wp == VK_F5 ? 1 : wp == VK_F6 ? 2 : wp == VK_F11 ? 3 : 0;
                 if (id) {
-                    hotkey(id);
+                    if (!(lp & (1 << 30))) hotkey(id);           // a key held down is one press
                     return 0;
                 }
             }
@@ -1727,6 +1834,7 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
             return 0;
         }
         case WM_DESTROY:
+            tray_remove();
             PostQuitMessage(0);
             return 0;
     }
@@ -1811,7 +1919,7 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
                     wchar_t cls[64], title[128];
                     GetClassNameW(h, cls, 64);
                     GetWindowTextW(h, title, 128);
-                    if (wcscmp(cls, FORM_CLASS) == 0 && (wcscmp(title, APP_NAME) == 0 || wcsncmp(title, L"REC ", 4) == 0)) ((Find*)lp)->found = h;
+                    if (wcscmp(cls, FORM_CLASS) == 0 && (wcscmp(title, APP_NAME) == 0 || wcsncmp(title, L"REC ", 4) == 0 || wcsncmp(title, L"PAUSE ", 6) == 0)) ((Find*)lp)->found = h;
                     return TRUE;
                 }, (LPARAM)&f);
             if (f.found) {
@@ -1848,6 +1956,7 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
     mw->update();
     mw->register_keys(mw->w(ID_KEYS)->checked);
     if (mw->ffmpeg.empty()) mw->set_status(L"ffmpeg.exe was not found: the recording is not possible.");
+    if (shot_path.empty()) mw->tray_show();
     if (shot_path.empty())
         std::thread([hw] {
             fs::path kept = purge_stale_temp();
@@ -1872,6 +1981,21 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
         mw->register_keys(false);
         DestroyWindow(hw);
         return ok ? 0 : 1;
+    }
+    if (shot_path.rfind(L"tray:", 0) == 0) {                   // tests: the four dots of the icon beside the clock, side by side
+        Bitmap sheet(4 * 64, 64, PixelFormat32bppARGB);
+        Graphics g(&sheet);
+        g.Clear(Color(255, 225, 225, 225));
+        for (int i = 0; i < TRAY_STATES; ++i) {
+            std::unique_ptr<Bitmap> d(dot_bitmap(TRAY_COLOR[i], 64));
+            g.DrawImage(d.get(), i * 64, 0, 64, 64);
+        }
+        CLSID id;
+        CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &id);          // the PNG encoder
+        sheet.Save(shot_path.substr(5).c_str(), &id, nullptr);
+        mw->register_keys(false);
+        DestroyWindow(hw);
+        return 0;
     }
     if (shot_path.rfind(L"about:", 0) == 0 || shot_path.rfind(L"card:", 0) == 0) {        // a picture of a dialog (used to look at the result)
         bool about = shot_path[0] == L'a';

@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.1
+// Version du fichier : 1.3.0
 // Fonction du fichier : Shared declarations of Grabber: the JSON value, INI settings, process runner, compression profiles and capture types.
 
 #pragma once
@@ -34,7 +34,7 @@ using std::vector;
 using std::wstring;
 
 #define APP_NAME L"Grabber"
-#define APP_VERSION L"1.2.1"
+#define APP_VERSION L"1.3.0"
 #define APP_SITE L"https://www.bsm3d.com"
 
 // ------------------------------------------------------------------------------------------------ small helpers (util.cpp)
@@ -183,6 +183,8 @@ public:
     wstring stop_and_save();                                   // the path of the MP4, empty (with error) when it failed
     void abort();
     double elapsed() const;
+    void pause(bool on);                                       // the paused parts are cut out of the video when it is saved
+    bool paused() const { return pause_at_ >= 0; }
     double length() const { return length_; }
     bool alive() const;                                        // ffmpeg is still running
     wstring kept() const { return kept_; }                     // where the recording was kept when it could not be saved                  // seconds recorded, known once stopped
@@ -215,8 +217,13 @@ private:
     wstring ffmpeg_, webcam_;
     fs::path out_dir_, video_;                                 // video_: the pattern of the pieces, video_000.mkv, video_001.mkv...
     vector<fs::path> video_parts() const;
+    double paused_total(double upto) const;
+    string cut_filter() const;
+    void audio_cuts(vector<string>& parts) const;
+    vector<std::pair<double, double>> pauses_, cuts_;          // start and end of each pause: on the clock, then in seconds of the video
+    double pause_at_ = -1, video_len_ = 0;
     double length_ = 0;
-    double t_cap0_ = -1;                                       // when the first picture was captured, found when stopping (see stop_and_save)
+    double t_cap0_ = -1;                                      // when the first picture was captured, found when stopping (see stop_and_save)
     wstring kept_;
     string quality_, corner_;
     bool cursor_;

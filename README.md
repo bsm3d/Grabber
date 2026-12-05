@@ -23,7 +23,7 @@ ffmpeg is included in both. Windows 10 or later, 64 bit.
 
 | Key | Action |
 | --- | --- |
-| F5 | Start the recording |
+| F5 | Start the recording, then pause and resume it |
 | F6 | Stop and save (the MP4 goes to the folder shown in the window, `Videos\Grabber` by default) |
 | F11 | Hide or show the tool (it is never in the recording) |
 
@@ -34,12 +34,15 @@ The three keys work from any program, so the tool can be hidden while you record
 - **What to record**: a zone you drag on the screen, a whole screen, a window, or several applications at once (the video shows the program in front and black while another program or the desktop is in front; it is cut from the screen, so a notification or an always-on-top window over it is recorded too).
 - **Compression**: Streaming (light file), Web (balanced) or Full HD (best quality). All record at 30 images per second, at 1920 x 1080 at most (a bigger picture is shrunk to fit, never enlarged).
 - **Sound**: the sound of the PC, and optionally your microphone, mixed together. With speakers the microphone can pick up the PC sound: use headphones.
+- **Pause**: F5 again, or the same button. What happens during a pause is not in the video.
+- **Icon beside the clock**: a dot shows the state, green when ready, red while recording, orange when paused (grey while starting or saving). A click on it brings the window back. Windows may first put it among the hidden icons: drag it next to the clock to keep it in sight.
 - **Webcam**: shown small in the corner of your choice, 10 pixels from the edges.
 - **Show the clicks**: a circle opens where the mouse is clicked (yellow for the left button, blue for the right one).
 - **Intro and outro**: a text or an image, 1 to 15 seconds, before and after the recording.
 - **Encoding**: automatic. The graphics card is used when it can (NVIDIA, Intel, AMD or the Windows encoder), the processor otherwise, and it takes over by itself if the graphics card fails.
 
 If the saving fails, or Grabber or Windows stops during a recording, the pieces are kept in a `grabber_kept_*` folder of the Windows temporary folder.
+The capture goes on during a pause and the paused parts are cut out when the video is saved: those kept pieces still contain them.
 
 A window is recorded as its rectangle on the screen, brought to the front when the recording starts: it must stay where it is, and nothing should be put in front of it.
 

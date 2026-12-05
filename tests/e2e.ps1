@@ -1,6 +1,6 @@
 ﻿# Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.2.1
+# Version du fichier : 1.3.0
 # Fonction du fichier : End to end test script that runs Grabber.exe against test windows and checks pixels and recordings.
 
 # End to end checks of Grabber.exe, with test windows of our own (nothing of the real desktop is kept: only pixels of the test windows are measured).
@@ -95,6 +95,40 @@ if ($mp4) {
         Check 'sound and picture within 0.3 s' $false "picture $tw, sound $($m.Success) (is something muting the PC?)"
     }
 }
+# 3c. pause and resume: what happens during the pause (a blue window, a tone) is not in the video, sound and picture stay together,
+# and the icon beside the clock follows (0 ready, 1 recording, 2 paused, 3 busy)
+$pw = Join-Path $work 'pause'
+New-Item -ItemType Directory -Force $pw | Out-Null
+Copy-Item $tone (Join-Path $pw 'tone.wav')
+& $py (Join-Path $PSScriptRoot 'pause_win.py') $Exe $pw
+$rc = $LASTEXITCODE
+$mp4 = Get-ChildItem (Join-Path $pw 'out') -Filter *.mp4 -ErrorAction SilentlyContinue | Select-Object -First 1
+Check 'paused recording' ($rc -eq 0 -and $mp4) "exit $rc"
+$tr = if (Test-Path (Join-Path $pw 'trace.txt')) { Get-Content (Join-Path $pw 'trace.txt') } else { @() }
+$icons = ($tr | ForEach-Object { if ($_ -match ' tray (\d) 1 ') { $Matches[1] } }) -join ''
+Check 'icon beside the clock follows' ($icons -eq '0312130') $icons
+if ($mp4) {
+    $f = $mp4.FullName
+    $len = [double]::Parse((& ffprobe -v error -show_entries format=duration -of csv=p=0 $f), [Globalization.CultureInfo]::InvariantCulture)
+    Check 'pause is cut out' ($len -gt 6.0 -and $len -lt 10.0) ("{0:N2} s for 7 s recorded and 4 s paused" -f $len)
+    $blue = 0
+    $tw = $null
+    for ($t = 0.1; $t -lt $len - 0.1; $t += 0.2) {
+        $px = Pixel $f $t 'crop=2:2:iw/2:ih/2'
+        if (Near $px 16 48 208) { $blue++ }
+        if (-not $tw -and $px[0] -gt 200 -and $px[2] -gt 200) { $tw = $t }
+    }
+    Check 'nothing of the pause is seen' ($blue -eq 0) "$blue blue pictures"
+    $log = (& cmd /c "ffmpeg -hide_banner -i ""$f"" -af silencedetect=noise=-45dB:d=0.15 -f null NUL 2>&1") | Out-String
+    $m = [regex]::Match($log, 'silence_end: ([0-9.]+)')
+    if ($tw -and $m.Success) {
+        $ta = [double]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
+        Check 'sound still with the picture after a pause' ([Math]::Abs($ta - $tw) -lt 0.4) ("picture {0:N2} s, sound {1:N2} s" -f $tw, $ta)
+    } else {
+        Check 'sound still with the picture after a pause' $false "picture $tw, sound $($m.Success)"
+    }
+}
+
 # 4. the zone picker answers a drag of the real mouse (it moves the pointer for a moment)
 $res = Join-Path $work 'picker.txt'
 $rc = Run-Exe @('--picker-test', $res) 30

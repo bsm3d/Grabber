@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.1
+// Version du fichier : 1.3.0
 // Fonction du fichier : Recording engine: captures a screen, zone, window or several applications with ffmpeg and WASAPI sound, then encodes the final MP4.
 
 // The video goes to a temporary file, the sound to a WAV on the same clock. On stop both are joined into one MP4, encoded once more, then the temporaries are deleted.
@@ -577,7 +577,33 @@ static double media_duration(const wstring& ffmpeg, const fs::path& file) {
 
 double Recording::elapsed() const {
     double t = t_video_;
-    return t < 0 ? 0 : now() - t;
+    if (t < 0) return 0;
+    double n = now();
+    return std::max(0.0, n - t - paused_total(n));
+}
+
+// the capture goes on during a pause (stopping and restarting ffmpeg would lose a second each time): the part is only marked
+void Recording::pause(bool on) {
+    if (on == paused()) return;
+    if (on) {
+        pause_at_ = now();
+    } else {
+        pauses_.push_back({pause_at_, now()});
+        pause_at_ = -1;
+    }
+}
+
+double Recording::paused_total(double upto) const {
+    double s = pause_at_ >= 0 ? upto - pause_at_ : 0;
+    for (auto& p : pauses_) s += p.second - p.first;
+    return s;
+}
+
+// the test, for ffmpeg's select, that is true outside the pauses
+string Recording::cut_filter() const {
+    string s;
+    for (auto& c : cuts_) s += (s.empty() ? "" : "+") + F("gte(t,%.3f)*lt(t,%.3f)", c.first, c.second);
+    return "'not(" + s + ")'";
 }
 
 // the ffmpeg arguments of the picture to capture; w and h are set
@@ -949,7 +975,11 @@ void Recording::abort() {
 wstring Recording::stop_and_save() {
     stop_follow_ = true;
     double t_stop = now();
-    if (t_video_ >= 0) length_ = t_stop - t_video_;
+    if (paused()) {                                            // stopped during a pause: it runs to the end
+        pauses_.push_back({pause_at_, t_stop});
+        pause_at_ = -1;
+    }
+    if (t_video_ >= 0) length_ = t_stop - t_video_ - paused_total(t_stop);
     if (proc_.in) {
         DWORD n;
         WriteFile(proc_.in, "q", 1, &n, nullptr);
@@ -976,6 +1006,28 @@ wstring Recording::stop_and_save() {
         length_ = vlen;
     } else if (t_video_ >= 0) {
         t_cap0_ = t_video_;
+    }
+    cuts_.clear();
+    double t0 = t_cap0_ >= 0 ? t_cap0_ : (double)t_video_;
+    double cut = 0;
+    for (auto& p : pauses_) {
+        // the clock of the video is known to a fifth of a second: the cut is a little wider, nothing that follows the press on pause is seen
+        double a = std::max(0.0, p.first - t0 - 0.25), b = p.second - t0 + 0.1;
+        if (vlen > 0) b = std::min(b, vlen);
+        if (!cuts_.empty() && a <= cuts_.back().second) {      // resumed and paused again at once: one cut
+            cut += std::max(0.0, b - cuts_.back().second);
+            cuts_.back().second = std::max(b, cuts_.back().second);
+        } else if (b > a) {
+            cuts_.push_back({a, b});
+            cut += b - a;
+        }
+    }
+    video_len_ = vlen;
+    if (vlen > 0) length_ = std::max(0.0, vlen - cut);
+    if (vlen > 0 && length_ < 0.1) {
+        set_error(L"the whole recording was paused");
+        fs::remove_all(dir, ec);
+        return L"";
     }
     vector<Seg> segs;
     if (target.kind == Target::APPS) segs = segments();
@@ -1060,6 +1112,33 @@ wstring Recording::stop_and_save() {
     return out.wstring();
 }
 
+// the sound outside the pauses, put end to end ([0:a] to [am]); trimmed piece by piece: aselect of ffmpeg 8.0 drops nothing
+void Recording::audio_cuts(vector<string>& parts) const {
+    vector<std::pair<double, double>> keep;                    // end < 0: to the end
+    double pos = 0;
+    for (auto& c : cuts_) {
+        if (c.first - pos > 0.01) keep.push_back({pos, c.first});
+        pos = c.second;
+    }
+    if (video_len_ <= 0 || video_len_ - pos > 0.05) keep.push_back({pos, -1});
+    int n = (int)keep.size();
+    string head = "[0:a]aresample=48000:first_pts=0,aformat=channel_layouts=stereo", cat;
+    if (n > 1) {
+        head += F(",asplit=%d", n);
+        for (int i = 0; i < n; ++i) head += F("[p%d]", i);
+        parts.push_back(head);
+    }
+    for (int i = 0; i < n; ++i) {
+        string cut = F("atrim=start=%.3f", keep[i].first);
+        if (keep[i].second >= 0) cut += F(":end=%.3f", keep[i].second);
+        cut += ",asetpts=PTS-STARTPTS";
+        if (n > 1) parts.push_back(F("[p%d]", i) + cut + F("[q%d]", i));
+        else parts.push_back(head + "," + cut + "[am]");
+        cat += F("[q%d]", i);
+    }
+    if (n > 1) parts.push_back(cat + F("concat=n=%d:v=0:a=1[am]", n));
+}
+
 // the last encode: size and quality of the chosen compression, the intro and the outro put around the recording
 vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, bool has_audio, const string& enc, const vector<Seg>& segs) const {
     const Profile& P = profile(quality_);
@@ -1072,7 +1151,7 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
     std::error_code ec;
     bool intro_on = !intro.first.empty() && fs::is_regular_file(intro.first, ec) && intro.second > 0;
     bool outro_on = !outro.first.empty() && fs::is_regular_file(outro.first, ec) && outro.second > 0;
-    if (!intro_on && !outro_on && segs.empty()) {
+    if (!intro_on && !outro_on && segs.empty() && cuts_.empty()) {
         add(cmd, {"-vf", vmain, "-map", "0:v"});
         if (has_audio) add(cmd, {"-map", "0:a"});
     } else {
@@ -1094,9 +1173,11 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
         if (intro_on) card(intro, "i");
         if (!segs.empty()) parts.push_back(app_parts(f, segs));
         else parts.push_back("[0:v]" + vmain + ",setpts=PTS-STARTPTS[vm]");
-        sg.push_back("[vm]");
+        if (!cuts_.empty()) parts.push_back("[vm]select=" + cut_filter() + F(",setpts=N/(%d*TB)[vc]", f));       // not through F whole: many pauses
+        sg.push_back(cuts_.empty() ? "[vm]" : "[vc]");
         if (has_audio) {
-            parts.push_back("[0:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[am]");
+            if (cuts_.empty()) parts.push_back("[0:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[am]");
+            else audio_cuts(parts);
             sg.back() += "[am]";
         }
         if (outro_on) card(outro, "o");

@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.1
+// Version du fichier : 1.3.0
 // Fonction du fichier : Draws the title cards of the intro and outro of a recording with GDI+, including its startup and shutdown.
 
 #include "grabber.h"

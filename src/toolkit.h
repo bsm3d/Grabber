@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.2.1
+// Version du fichier : 1.3.0
 // Fonction du fichier : Declares the hand-drawn widget set: the Theme colours, the Widget record and the Form that owns one window.
 
 // in dark grey. One Form is the whole content of one window.
