@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.3.0
+// Version du fichier : 1.4.0
 // Fonction du fichier : Recording engine: captures a screen, zone, window or several applications with ffmpeg and WASAPI sound, then encodes the final MP4.
 
 // The video goes to a temporary file, the sound to a WAV on the same clock. On stop both are joined into one MP4, encoded once more, then the temporaries are deleted.
@@ -72,7 +72,7 @@ static vector<wstring> hw_args(const string& key, int crf, const char* maxrate, 
     return a;
 }
 
-static string pix_fmt(const string& key) { return key == "mf" ? "nv12" : "yuv420p"; }
+static string pix_fmt(const string& key) { return key == "mf" ? "nv12" : key == "lossless" ? "bgr0" : "yuv420p"; }
 
 static vector<HwEnc> hw_probe(const wstring& ffmpeg) {
     vector<HwEnc> found;
@@ -92,6 +92,7 @@ static vector<HwEnc> hw_probe(const wstring& ffmpeg) {
 
 // [(key, label)] of the graphics-card encoders that really work here (a one second test encode each), best first. Takes a few seconds the first time
 vector<HwEnc> hardware_encoders(const wstring& ffmpeg) {
+    if (test_quiet()) return {};                               // tests: the processor encodes, no graphics card is loaded
     static std::mutex mu;
     static std::map<wstring, vector<HwEnc>> cache;
     std::lock_guard<std::mutex> lk(mu);
@@ -107,6 +108,7 @@ static string pick_encoder(const wstring& ffmpeg) {
 }
 
 static vector<wstring> video_args(const string& key, int crf, const char* preset, const char* maxrate, const char* buf, bool live) {
+    if (key == "lossless") return args_of({"-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0"});        // the capture of AVI and PNG
     if (key == "cpu") {
         vector<wstring> a;
         add(a, {"-c:v", "libx264", "-preset", preset, "-crf", std::to_string(crf)});
@@ -178,6 +180,24 @@ vector<wstring> webcams(const wstring& ffmpeg) {
     return names;
 }
 
+std::atomic<HWND> g_test_front{nullptr};
+const POINT* g_test_cursor = nullptr;
+
+bool test_quiet() {
+    wchar_t v[8];
+    return GetEnvironmentVariableW(L"GRABBER_TEST_QUIET", v, 8) > 0;
+}
+
+static wstring env_path(const wchar_t* name) {
+    wchar_t v[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(name, v, MAX_PATH);
+    return n > 0 && n < MAX_PATH ? wstring(v, n) : wstring();
+}
+
+wstring test_source() { return env_path(L"GRABBER_TEST_SOURCE"); }
+
+wstring test_screen() { return env_path(L"GRABBER_TEST_SCREEN"); }
+
 // ------------------------------------------------------------------------------------------------ what to capture
 // the monitors, in physical pixels (the program is DPI aware), the primary one first
 vector<ScreenInfo> screens() {
@@ -211,6 +231,12 @@ vector<WinInfo> windows(HWND skip) {
     EnumWindows(
         [](HWND hwnd, LPARAM lp) -> BOOL {
             Ctx* c = (Ctx*)lp;
+            if (test_quiet()) {                                // tests: their own windows only, hidden ones
+                wchar_t name[64] = L"";
+                GetWindowTextW(hwnd, name, 64);
+                if (wcsncmp(name, L"GT_", 3) == 0) c->out.push_back({hwnd, name});
+                return TRUE;
+            }
             if (hwnd == c->skip || !IsWindowVisible(hwnd)) return TRUE;
             int n = GetWindowTextLengthW(hwnd);
             if (n == 0) return TRUE;
@@ -249,6 +275,7 @@ DWORD process_of(HWND h) {
 
 // a window to the front: the system refuses it to a program that is not in front, a tap on Alt lifts the refusal
 void bring_to_front(HWND h) {
+    if (test_quiet()) return;
     if (is_minimized(h)) ShowWindow(h, SW_RESTORE);
     keybd_event(VK_MENU, 0, 0, 0);
     keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
@@ -256,6 +283,7 @@ void bring_to_front(HWND h) {
 }
 
 POINT cursor_pos() {
+    if (g_test_cursor) return *g_test_cursor;
     POINT p{};
     GetCursorPos(&p);
     return p;
@@ -263,6 +291,95 @@ POINT cursor_pos() {
 
 // the tool's own window is not in the recording (Windows 10 2004 and later)
 bool exclude_from_capture(HWND h, bool on) { return SetWindowDisplayAffinity(h, on ? 0x11 : 0) != FALSE; }
+
+// a picture of a rectangle of the screen, as it is shown (the caller deletes it); nullptr when there is nothing to take
+HBITMAP grab_screen(R4& r, bool cursor) {
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int x2 = std::min(r.x + r.w, vx + GetSystemMetrics(SM_CXVIRTUALSCREEN)), y2 = std::min(r.y + r.h, vy + GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    int x = std::max(r.x, vx), y = std::max(r.y, vy), w = x2 - x, h = y2 - y;
+    if (w < 1 || h < 1) return nullptr;
+    r = {x, y, w, h};
+    HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen);
+    HBITMAP bm = CreateCompatibleBitmap(screen, w, h);
+    HGDIOBJ old = SelectObject(mem, bm);
+    HDC from = screen;
+    int fx = x, fy = y;
+    HBITMAP fake = nullptr;
+    HGDIOBJ fake_old = nullptr;
+    if (!test_screen().empty()) {                              // tests: a picture of all the screens takes their place
+        fake = (HBITMAP)LoadImageW(nullptr, test_screen().c_str(), IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
+        from = CreateCompatibleDC(screen);
+        fake_old = SelectObject(from, fake);
+        fx = x - vx;
+        fy = y - vy;
+        cursor = false;
+    }
+    bool ok = bm && BitBlt(mem, 0, 0, w, h, from, fx, fy, SRCCOPY | CAPTUREBLT);
+    if (from != screen) {
+        SelectObject(from, fake_old);
+        DeleteDC(from);
+        DeleteObject(fake);
+    }
+    CURSORINFO ci{sizeof ci};
+    ICONINFO ii{};
+    if (ok && cursor && GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && GetIconInfo(ci.hCursor, &ii)) {
+        DrawIconEx(mem, ci.ptScreenPos.x - x - (int)ii.xHotspot, ci.ptScreenPos.y - y - (int)ii.yHotspot, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    }
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    if (!ok && bm) {
+        DeleteObject(bm);
+        bm = nullptr;
+    }
+    return bm;
+}
+
+bool bitmap_to_clipboard(HWND owner, HBITMAP bm) {
+    BITMAP info{};
+    if (!bm || !GetObjectW(bm, sizeof info, &info)) return false;
+    int w = info.bmWidth, h = info.bmHeight;
+    size_t stride = ((size_t)w * 3 + 3) & ~(size_t)3;
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + stride * h);
+    if (!g) return false;
+    BITMAPINFOHEADER* bi = (BITMAPINFOHEADER*)GlobalLock(g);
+    *bi = {};
+    bi->biSize = sizeof *bi;
+    bi->biWidth = w;
+    bi->biHeight = h;
+    bi->biPlanes = 1;
+    bi->biBitCount = 24;                                       // no alpha channel: some programs would read it as transparent
+    bi->biCompression = BI_RGB;
+    HDC screen = GetDC(nullptr);
+    bool ok = GetDIBits(screen, bm, 0, h, bi + 1, (BITMAPINFO*)bi, DIB_RGB_COLORS) == h;
+    ReleaseDC(nullptr, screen);
+    wchar_t test[MAX_PATH];                                    // tests: what would go to the clipboard goes to this file, the clipboard is left alone
+    if (ok && GetEnvironmentVariableW(L"GRABBER_CLIPBOARD_FILE", test, MAX_PATH) > 0) {
+        FILE* f = _wfopen(test, L"wb");
+        ok = f && fwrite(bi, 1, sizeof *bi + stride * h, f) == sizeof *bi + stride * h;
+        if (f) fclose(f);
+        GlobalUnlock(g);
+        GlobalFree(g);
+        return ok;
+    }
+    GlobalUnlock(g);
+    if (ok) {
+        ok = false;
+        for (int i = 0; i < 20 && !ok; ++i) {                  // another program may hold the clipboard for a moment
+            ok = OpenClipboard(owner) != FALSE;
+            if (!ok) Sleep(20);
+        }
+        if (ok) {
+            ok = EmptyClipboard() && SetClipboardData(CF_DIB, g);
+            if (ok) g = nullptr;                               // the clipboard owns it now
+            CloseClipboard();
+        }
+    }
+    if (g) GlobalFree(g);
+    return ok;
+}
 
 // ------------------------------------------------------------------------------------------------ the sound
 namespace {
@@ -620,8 +737,8 @@ bool Recording::input_args(vector<wstring>& a) {
             return false;
         }
         bool was_min = is_minimized(hw);
-        if (was_min) ShowWindow(hw, SW_RESTORE);
-        SetForegroundWindow(hw);
+        if (was_min && !test_quiet()) ShowWindow(hw, SW_RESTORE);
+        if (!test_quiet()) SetForegroundWindow(hw);
         Sleep(was_min ? 1000 : 400);
         R4 r = window_rect(hw);
         int x2 = std::min(r.x + r.w, vx + vw), y2 = std::min(r.y + r.h, vy + vh);
@@ -768,30 +885,38 @@ bool Recording::start() {
         abort();
         return false;
     }
+    if (!test_source().empty()) {                              // tests: a picture of the size of the capture instead of the screen
+        inp = args_of({"-readrate", "1", "-readrate_initial_burst", "0.001", "-f", "image2", "-loop", "1", "-framerate", std::to_string(fps), "-i"});
+        inp.push_back(test_source());
+    }
     const Profile& P = profile(quality_);
     R4 src = target.kind == Target::APPS ? win_size : R4{0, 0, w, h};
-    fit_size(src.w ? src.w : w, src.h ? src.h : h, P.box_w, P.box_h, out_w, out_h);
-    string crop = "crop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
+    int box_w = lossless() ? 1 << 20 : P.box_w, box_h = lossless() ? 1 << 20 : P.box_h;        // AVI and PNG keep every pixel
+    fit_size(src.w ? src.w : w, src.h ? src.h : h, box_w, box_h, out_w, out_h);
+    string pf = lossless() ? "bgr0" : "yuv420p";
+    string crop = "crop=trunc(iw/2)*2:trunc(ih/2)*2,format=" + pf;
+    if (!test_source().empty()) crop = "settb=1/1000,setpts=(RTCTIME-RTCSTART)/(TB*1000000)," + crop;        // tests: a slow reading shortens nothing
     vector<wstring> base = {ffmpeg_};
-    add(base, {"-hide_banner", "-loglevel", "error", "-y", "-use_wallclock_as_timestamps", "1"});
+    add(base, {"-hide_banner", "-loglevel", "error", "-y"});
+    if (test_source().empty()) add(base, {"-use_wallclock_as_timestamps", "1"});        // tests: with -re, wall clock stamps can stall ffmpeg for good
     add(base, inp);
     if (has_cam() && target.kind == Target::APPS) {            // the camera is kept apart: it is put on the cut-out picture when saving
         add(base, cam_input());
-        add(base, {"-filter_complex", "[0:v]" + crop + "[bg];[1:v]format=yuv420p[cam]", "-map", "[bg]", "-map", "[cam]"});
+        add(base, {"-filter_complex", "[0:v]" + crop + "[bg];[1:v]format=" + pf + "[cam]", "-map", "[bg]", "-map", "[cam]"});
     } else if (has_cam()) {                                    // the camera: small, in its corner, 10 pixels from the edges of the picture
         int cw = std::max(2, std::min(480, std::min(std::max(160, w / 5), w / 2))) / 2 * 2;
         add(base, cam_input());
-        add(base, {"-filter_complex", F("[0:v]%s[bg];[1:v]scale=%d:-2,format=yuv420p[cam];[bg][cam]overlay=%s[v]", crop.c_str(), cw, corner_position(corner_).c_str()),
-                   "-map", "[v]"});
+        add(base, {"-filter_complex", F("[0:v]%s[bg];[1:v]scale=%d:-2,format=%s[cam];[bg][cam]overlay=%s%s[v]", crop.c_str(), cw, pf.c_str(),
+                                        corner_position(corner_).c_str(), lossless() ? ":format=rgb" : ""), "-map", "[v]"});
     } else {
         add(base, {"-vf", crop});
     }
     t_start_ = now();
     if (audio) audio->start();                                 // started first: its start is trimmed to the picture's when joining
     if (mic) mic->start();
-    string first = pick_encoder(ffmpeg_);
+    string first = lossless() ? "lossless" : pick_encoder(ffmpeg_);
     vector<string> keys = {first};
-    if (first != "cpu") keys.push_back("cpu");                 // a graphics-card encoder that fails to start: the processor takes over
+    if (!lossless() && first != "cpu") keys.push_back("cpu");  // a graphics-card encoder that fails to start: the processor takes over
     for (auto& key : keys) {
         set_error(L"");
         t_video_ = -1;
@@ -826,7 +951,7 @@ bool Recording::start() {
 
 // apps: the rectangle (in the picture) of the application in front, false when another program is in front
 bool Recording::front_rect(R4& out) const {
-    HWND fg = GetForegroundWindow();
+    HWND fg = g_test_front ? g_test_front.load() : GetForegroundWindow();
     if (!fg || !pids_.count(process_of(fg)) || is_minimized(fg)) return false;
     R4 r = window_rect(fg);
     if (r.w <= 0 || r.h <= 0) return false;
@@ -944,15 +1069,16 @@ string Recording::app_parts(int fps_, const vector<Seg>& segs) const {
         cut += ",setpts=PTS-STARTPTS,";
         string hold = segs[i].black ? ",drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill" : "";        // another program in front: black
         parts.push_back(F("[s%d]%scrop=%d:%d:%d:%d,scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,"
-                          "setsar=1,fps=%d,format=yuv420p%s[g%d]", (int)i, cut.c_str(), cw, ch, r.x, r.y, ow, oh, ow, oh, fps_, hold.c_str(), (int)i));
+                          "setsar=1,fps=%d,format=%s%s[g%d]", (int)i, cut.c_str(), cw, ch, r.x, r.y, ow, oh, ow, oh, fps_, graph_pix(), hold.c_str(), (int)i));
     }
     string cat;
     for (size_t i = 0; i < n; ++i) cat += F("[g%d]", (int)i);
     if (has_cam()) {
         int cw = std::max(2, std::min(480, std::min(std::max(160, ow / 5), ow / 2))) / 2 * 2;
         parts.push_back(F("%sconcat=n=%d:v=1:a=0[vm0]", cat.c_str(), (int)n));
-        parts.push_back(F("[0:v:1]scale=%d:-2,fps=%d,format=yuv420p[cam]", cw, fps_));
-        parts.push_back(F("[vm0][cam]overlay=%s:eof_action=repeat,format=yuv420p[vm]", corner_position(corner_).c_str()));
+        parts.push_back(F("[0:v:1]scale=%d:-2,fps=%d,format=%s[cam]", cw, fps_, graph_pix()));
+        parts.push_back(F("[vm0][cam]overlay=%s:eof_action=repeat%s,format=%s[vm]", corner_position(corner_).c_str(), lossless() ? ":format=rgb" : "",
+                          graph_pix()));
     } else {
         parts.push_back(F("%sconcat=n=%d:v=1:a=0[vm]", cat.c_str(), (int)n));
     }
@@ -971,7 +1097,7 @@ void Recording::abort() {
     if (!dir.empty()) fs::remove_all(dir, ec);
 }
 
-// ends the recording and writes the MP4 in the folder: returns its path (empty, with the error, when it failed)
+// ends the recording and writes it in the folder: returns the path of the video, or of the folder of pictures (empty, with the error, when it failed)
 wstring Recording::stop_and_save() {
     stop_follow_ = true;
     double t_stop = now();
@@ -1036,10 +1162,11 @@ wstring Recording::stop_and_save() {
     tm lt;
     localtime_s(&lt, &tt);
     char stamp[64];
-    strftime(stamp, sizeof stamp, "Capture-%Y%m%d-%H%M%S.mp4", &lt);
-    fs::path out = out_dir_ / W(stamp);
-    for (int k = 2; fs::exists(out, ec) && k < 1000; ++k) out = out_dir_ / (fs::path(W(stamp)).stem().wstring() + L"-" + std::to_wstring(k) + L".mp4");
-    fs::path main = dir / L"main.mp4";
+    strftime(stamp, sizeof stamp, "Capture-%Y%m%d-%H%M%S", &lt);
+    wstring ext = format == "avi" ? L".avi" : format == "png" ? L"" : L".mp4";
+    fs::path out = out_dir_ / (W(stamp) + ext);
+    for (int k = 2; fs::exists(out, ec) && k < 1000; ++k) out = out_dir_ / (W(stamp) + L"-" + std::to_wstring(k) + ext);
+    fs::path main = dir / (lossless() ? L"main.mkv" : L"main.mp4");
     // the sounds that were heard (the PC, the microphone): joined, mixed when there are two
     vector<AudioTrack*> tracks;
     for (AudioTrack* a : {audio.get(), mic.get()})
@@ -1065,31 +1192,62 @@ wstring Recording::stop_and_save() {
         cmd.push_back(L"-i");
         cmd.push_back(a->path.wstring());
     }
+    vector<wstring> sound = lossless() ? args_of({"-c:a", "pcm_s16le"}) : args_of({"-c:a", "aac", "-b:a", "192k"});
     if (tracks.size() == 1) {
-        add(cmd, {"-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"});
+        add(cmd, {"-map", "0:v", "-map", "1:a", "-c:v", "copy"});
+        add(cmd, sound);
+        add(cmd, {"-shortest"});
     } else if (tracks.size() == 2) {
         add(cmd, {"-filter_complex",
                   "[1:a]aresample=48000,aformat=channel_layouts=stereo[s];[2:a]aresample=48000,aformat=channel_layouts=stereo[m];"
                   "[s][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]",
-                  "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"});
+                  "-map", "0:v", "-map", "[a]", "-c:v", "copy"});
+        add(cmd, sound);
+        add(cmd, {"-shortest"});
     } else {
         add(cmd, {"-map", "0:v", "-c:v", "copy"});
     }
     cmd.push_back(main.wstring());
     string so, se;
     int rc = run_capture(cmd, so, se, INFINITE);
-    if (rc == 0 && fs::is_regular_file(main, ec)) {
-        string first = pick_encoder(ffmpeg_);
+    bool joined = rc == 0 && fs::is_regular_file(main, ec);
+    if (joined && format == "avi") {                           // its size is known in advance: better said now than found out on a full disk
+        double secs = length_ + (intro.first.empty() ? 0 : intro.second) + (outro.first.empty() ? 0 : outro.second);
+        double need = (double)out_w * out_h * 3 * 30 * secs;
+        std::error_code e2;
+        auto room = fs::space(out_dir_, e2);
+        if (!e2 && need + 1e8 > (double)room.available) {
+            se = F("not enough room for the uncompressed AVI: %.1f GB are needed", need / 1073741824.0);
+            rc = -1;
+            joined = false;
+        }
+    }
+    bool made = false;                                         // the folder of pictures is ours: it may be removed after a failure
+    if (joined && format == "png") {
+        made = fs::create_directory(out, ec);
+        if (!made) {
+            se = "the folder of the pictures cannot be created";
+            rc = -1;
+            joined = false;
+        }
+    }
+    auto written = [&] {
+        std::error_code e2;
+        return fs::is_regular_file(format == "png" ? out / L"frame_000001.png" : out, e2);
+    };
+    if (joined) {
+        string first = lossless() ? "raw" : pick_encoder(ffmpeg_);
         vector<string> keys = {first};
-        if (first != "cpu") keys.push_back("cpu");             // the graphics card fails here: the processor does it
+        if (!lossless() && first != "cpu") keys.push_back("cpu");          // the graphics card fails here: the processor does it
         for (auto& key : keys) {
             final_encoder = key;
             rc = run_capture(final_cmd(main, out, has_audio, key, segs), so, se, INFINITE);
-            if (rc == 0 && fs::is_regular_file(out, ec)) break;
-            fs::remove(out, ec);
+            if (rc == 0 && written()) break;
+            if (format != "png") fs::remove(out, ec);
         }
     }
-    bool failed = rc != 0 || !fs::is_regular_file(out, ec);
+    bool failed = rc != 0 || !written();
+    if (failed && made) fs::remove_all(out, ec);
     if (failed) {                                              // the recording is kept, not thrown away with the temporary files
         fs::path keep = dir.parent_path() / (L"grabber_kept_" + W(stamp).substr(8, 15));
         std::error_code e2;
@@ -1144,7 +1302,8 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
     const Profile& P = profile(quality_);
     int f = std::min(fps, P.fps);
     int ow = out_w, oh = out_h;
-    string vmain = F("fps=%d,scale=%d:%d:flags=lanczos,setsar=1,format=yuv420p", f, ow, oh);
+    string vmain = F("fps=%d,scale=%d:%d:flags=lanczos,setsar=1,format=%s", f, ow, oh, graph_pix());
+    vector<wstring> vmap, amap;
     vector<wstring> cmd = {ffmpeg_};
     add(cmd, {"-hide_banner", "-loglevel", "error", "-y", "-i"});
     cmd.push_back(main.wstring());
@@ -1152,8 +1311,8 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
     bool intro_on = !intro.first.empty() && fs::is_regular_file(intro.first, ec) && intro.second > 0;
     bool outro_on = !outro.first.empty() && fs::is_regular_file(outro.first, ec) && outro.second > 0;
     if (!intro_on && !outro_on && segs.empty() && cuts_.empty()) {
-        add(cmd, {"-vf", vmain, "-map", "0:v"});
-        if (has_audio) add(cmd, {"-map", "0:a"});
+        vmap = args_of({"-vf", vmain, "-map", "0:v"});
+        amap = args_of({"-map", "0:a"});
     } else {
         vector<string> parts, sg;
         int k = 1;
@@ -1161,7 +1320,7 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
             add(cmd, {"-loop", "1", "-framerate", std::to_string(f), "-t", F("%.2f", c.second), "-i"});
             cmd.push_back(c.first);
             parts.push_back(F("[%d:v]fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,"
-                              "setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v%s]", k, f, ow, oh, ow, oh, tag));
+                              "setsar=1,format=%s,setpts=PTS-STARTPTS[v%s]", k, f, ow, oh, ow, oh, graph_pix(), tag));
             string seg = F("[v%s]", tag);
             if (has_audio) {
                 parts.push_back(F("anullsrc=r=48000:cl=stereo,atrim=duration=%.2f,asetpts=PTS-STARTPTS[a%s]", c.second, tag));
@@ -1187,20 +1346,39 @@ vector<wstring> Recording::final_cmd(const fs::path& main, const fs::path& out, 
         string all;
         for (size_t i = 0; i < parts.size(); ++i) all += (i ? ";" : "") + parts[i];
         if (all.size() < 20000) {                              // a command line may not be longer than about 32000 characters
-            add(cmd, {"-filter_complex", all, "-map", "[v]"});
+            add(cmd, {"-filter_complex", all});
         } else {                                               // a long graph (many changes of window) goes through a file (ffmpeg 7 and later)
             fs::path script = dir / (L"graph_" + W(enc) + L".txt");
             write_text_file(script, all);
             add(cmd, {"-/filter_complex"});
             cmd.push_back(script.wstring());
-            add(cmd, {"-map", "[v]"});
         }
-        if (has_audio) add(cmd, {"-map", "[a]"});
+        vmap = args_of({"-map", "[v]"});
+        amap = args_of({"-map", "[a]"});
     }
-    add(cmd, video_args(enc, P.crf, P.preset, P.maxrate, P.buf, false));
-    add(cmd, {"-pix_fmt", pix_fmt(enc)});
-    if (has_audio) add(cmd, {"-c:a", "aac", "-b:a", P.abr});
-    add(cmd, {"-movflags", "+faststart"});
+    add(cmd, vmap);
+    if (format == "png") {                                     // two outputs: the pictures, then the sound beside them
+        wstring pattern;
+        for (wchar_t ch : out.wstring()) pattern += ch == L'%' ? wstring(L"%%") : wstring(1, ch);          // a % in the name of a folder is not a number
+        add(cmd, {"-c:v", "png", "-pix_fmt", "rgb24"});
+        cmd.push_back(pattern + L"\\frame_%06d.png");
+        if (has_audio) {
+            add(cmd, amap);
+            add(cmd, {"-c:a", "pcm_s16le"});
+            cmd.push_back((out / L"sound.wav").wstring());
+        }
+        return cmd;
+    }
+    if (has_audio) add(cmd, amap);
+    if (format == "avi") {
+        add(cmd, {"-c:v", "rawvideo", "-pix_fmt", "bgr24"});
+        if (has_audio) add(cmd, {"-c:a", "pcm_s16le"});
+    } else {
+        add(cmd, video_args(enc, P.crf, P.preset, P.maxrate, P.buf, false));
+        add(cmd, {"-pix_fmt", pix_fmt(enc)});
+        if (has_audio) add(cmd, {"-c:a", "aac", "-b:a", P.abr});
+        add(cmd, {"-movflags", "+faststart"});
+    }
     cmd.push_back(out.wstring());
     return cmd;
 }

@@ -4,7 +4,7 @@
 
 # Grabber
 
-A small screen video capture tool for Windows. It records a zone, a whole screen, a window or a set of applications into an MP4 (H.264), with the sound of the PC and, if you want, your microphone.
+A small screen video capture tool for Windows. It records a zone, a whole screen, a window or a set of applications into an MP4 (H.264), an uncompressed AVI or a sequence of PNG pictures, with the sound of the PC and, if you want, your microphone. It also takes screenshots.
 
 Part of the tools of [bsm3d.com](https://www.bsm3d.com).
 
@@ -24,15 +24,18 @@ ffmpeg is included in both. Windows 10 or later, 64 bit.
 | Key | Action |
 | --- | --- |
 | F5 | Start the recording, then pause and resume it |
-| F6 | Stop and save (the MP4 goes to the folder shown in the window, `Videos\Grabber` by default) |
+| F6 | Stop and save (to the folder shown in the window, `Videos\Grabber` by default) |
+| F7 | Take a screenshot: saved as a PNG in the same folder, and put in the clipboard |
 | F11 | Hide or show the tool (it is never in the recording) |
 
-The three keys work from any program, so the tool can be hidden while you record. If another program already uses one of them, untick "F5, F6 and F11 work from any program": the keys then work only when the window is in front.
+The four keys work from any program, so the tool can be hidden while you record. If another program already uses one of them, untick "F5, F6, F7 and F11 work from any program": the keys then work only when the window is in front.
 
 ## Features
 
 - **What to record**: a zone you drag on the screen, a whole screen, a window, or several applications at once (the video shows the program in front and black while another program or the desktop is in front; it is cut from the screen, so a notification or an always-on-top window over it is recorded too).
-- **Compression**: Streaming (light file), Web (balanced) or Full HD (best quality). All record at 30 images per second, at 1920 x 1080 at most (a bigger picture is shrunk to fit, never enlarged).
+- **Format**: MP4 video; AVI, uncompressed; or a PNG sequence (a folder of `frame_000001.png`... with `sound.wav` beside them). AVI and PNG keep the full size of what is recorded and every pixel as it was on the screen, at 30 images per second. An uncompressed AVI is huge, about 11 GB a minute in 1920 x 1080: Grabber does not write it when the disk has no room, and keeps the recording.
+- **Screenshot**: F7, or its button. It takes what "What to record" says: the zone, the screen, the window, or one picture of each ticked application. Each picture is a `Screenshot-date-time.png` file, and the last one is in the clipboard. It also works during a recording (no window is moved then, and the applications give one picture, of the one in front).
+- **Compression** (MP4): Streaming (light file), Web (balanced) or Full HD (best quality). All record at 30 images per second, at 1920 x 1080 at most (a bigger picture is shrunk to fit, never enlarged).
 - **Sound**: the sound of the PC, and optionally your microphone, mixed together. With speakers the microphone can pick up the PC sound: use headphones.
 - **Pause**: F5 again, or the same button. What happens during a pause is not in the video.
 - **Icon beside the clock**: a dot shows the state, green when ready, red while recording, orange when paused (grey while starting or saving). A click on it brings the window back. Windows may first put it among the hidden icons: drag it next to the clock to keep it in sight.
@@ -62,7 +65,7 @@ powershell -File build.ps1 -Syntax    # only checks that the sources compile
 
 Environment variables: `GRABBER_MINGW` (MinGW folder, default `C:\msys64\ucrt64\bin`), `GRABBER_FFMPEG` (path of `ffmpeg.exe`), `BSM_DISTRIBUTIONS` (output folder of the installer and the zip).
 
-End to end checks: `powershell -File tests\e2e.ps1` (needs Python with PySide6 for the test windows, `GRABBER_TEST_PYTHON` or `python` on the PATH).
+End to end checks: `powershell -File tests\e2e.ps1`. They are quiet: no window is shown, the focus and the mouse are left alone, picture files stand for the screen (three short tones are played). What needs the real screen is in `tests\e2e_screen.ps1 -TakeTheScreen`, which shows windows and moves the mouse. Both need Python with PySide6 (`GRABBER_TEST_PYTHON` or `python` on the PATH).
 
 ## Licence
 

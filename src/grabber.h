@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.3.0
+// Version du fichier : 1.4.0
 // Fonction du fichier : Shared declarations of Grabber: the JSON value, INI settings, process runner, compression profiles and capture types.
 
 #pragma once
@@ -34,7 +34,7 @@ using std::vector;
 using std::wstring;
 
 #define APP_NAME L"Grabber"
-#define APP_VERSION L"1.3.0"
+#define APP_VERSION L"1.4.0"
 #define APP_SITE L"https://www.bsm3d.com"
 
 // ------------------------------------------------------------------------------------------------ small helpers (util.cpp)
@@ -130,7 +130,17 @@ R4 window_rect(HWND h);
 DWORD process_of(HWND h);
 void bring_to_front(HWND h);
 POINT cursor_pos();
+// tests that show nothing: GRABBER_TEST_QUIET=1 (no window shown, no focus taken, the keys of the PC left alone, the processor encodes) and
+// GRABBER_TEST_SOURCE=file.bmp (a picture file of the size of the capture stands for the screen, it is read again for every frame),
+// GRABBER_TEST_SCREEN=file.bmp (a picture of all the screens, the screenshots are cut in it). Quiet, only the windows titled GT_... are listed, hidden
+bool test_quiet();
+wstring test_source();
+wstring test_screen();
+extern std::atomic<HWND> g_test_front;                         // tests: the window said to be in front
+extern const POINT* g_test_cursor;                             // tests: where the mouse is said to be
 bool exclude_from_capture(HWND h, bool on);
+HBITMAP grab_screen(R4& r, bool cursor);                       // r: a rectangle of the screen, then the part of it that is in the picture
+bool bitmap_to_clipboard(HWND owner, HBITMAP bm);
 
 struct Target {
     enum Kind { NONE, REGION, SCREEN, WINDOW, APPS } kind = NONE;
@@ -192,6 +202,8 @@ public:
     wstring get_error() const;
     void set_error(const wstring& e);
 
+    string format = "mp4";                                     // "mp4", "avi" (not compressed) or "png" (a folder of pictures and sound.wav)
+    bool lossless() const { return format != "mp4"; }          // captured and saved at the full size, no pixel changed
     int fps = 30;
     int w = 0, h = 0, out_w = 0, out_h = 0;
     string live_encoder = "cpu";
@@ -212,6 +224,7 @@ private:
     void follow();
     vector<Seg> segments() const;
     string app_parts(int fps, const vector<Seg>& segs) const;
+    const char* graph_pix() const { return lossless() ? "bgr24" : "yuv420p"; }
     vector<wstring> final_cmd(const fs::path& main, const fs::path& out, bool has_audio, const string& enc, const vector<Seg>& segs) const;
 
     wstring ffmpeg_, webcam_;

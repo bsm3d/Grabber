@@ -1,16 +1,24 @@
 Grabber: a small video capture tool for Windows (www.bsm3d.com, github.com/bsm3d/Grabber).
 
-Records a ZONE you drag on the screen, a whole SCREEN, a WINDOW or several APPLICATIONS, into an MP4 (H.264), with the sound of the PC when it plays
-something and, if you tick it, your microphone (no sound track when nothing is heard).
+Records a ZONE you drag on the screen, a whole SCREEN, a WINDOW or several APPLICATIONS, into an MP4 (H.264), an uncompressed AVI or a PNG sequence,
+with the sound of the PC when it plays something and, if you tick it, your microphone (no sound when nothing is heard).
 
   F5   start the recording, then pause and resume it
-  F6   stop and save (the MP4 goes to the folder shown in the window, Videos\Grabber by default)
+  F6   stop and save (to the folder shown in the window, Videos\Grabber by default)
+  F7   take a screenshot: saved as a PNG in the same folder, and put in the clipboard
   F11  hide or show the tool (it is never in the recording)
 
-The three keys work from any program, so the tool can be hidden while you record. If another program already uses one of them,
-untick "F5, F6 and F11 work from any program": the keys then work only when the window is in front.
+The four keys work from any program, so the tool can be hidden while you record. If another program already uses one of them,
+untick "F5, F6, F7 and F11 work from any program": the keys then work only when the window is in front.
 
 Options
+- Format: MP4 video; AVI, uncompressed; or a PNG sequence (a folder of frame_000001.png... with sound.wav beside them).
+  AVI and PNG keep the full size and every pixel, at 30 images/s. An uncompressed AVI is huge (about 11 GB a minute in
+  1920 x 1080): Grabber does not write it when the disk has no room, and keeps the recording.
+- Screenshot: F7 or its button. It takes what "What to record" says: the zone, the screen, the window, or one picture
+  of each ticked application. Each picture is a Screenshot-date-time.png file, and the last one is in the clipboard.
+  It also works during a recording (no window is moved then, and the applications give one picture, of the one in
+  front).
 - Compression (MP4, H.264 + AAC): Streaming (light file), Web (balanced), Full HD (best quality). All
   record at 30 images/s. The three have the same size, Full HD (1920 x 1080 at most: a bigger picture is shrunk to fit, never enlarged); only the
   compression changes.

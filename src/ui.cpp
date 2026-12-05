@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.3.0
+// Version du fichier : 1.4.0
 // Fonction du fichier : Implementation of Grabber's windows: main window, card editor, about box, zone picker and click circles.
 
 #include "toolkit.h"
@@ -22,8 +22,9 @@ using namespace Gdiplus;
 static const wchar_t* RIPPLE_CLASS = L"GrabberRipple";
 static const wchar_t* PICKER_CLASS = L"GrabberPicker";
 static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4, WM_APP_TRAY = WM_APP + 5;
-static const int KEY_VK[4] = {0, VK_F5, VK_F6, VK_F11};
-static const wchar_t* KEY_NAME[4] = {L"", L"F5", L"F6", L"F11"};
+static const int KEY_VK[5] = {0, VK_F5, VK_F6, VK_F11, VK_F7};
+static const wchar_t* KEY_NAME[5] = {L"", L"F5", L"F6", L"F11", L"F7"};
+static const char* FORMATS[3] = {"mp4", "avi", "png"};
 
 // tests: GRABBER_TRACE=file logs what the window does
 static void trace(const string& s) {
@@ -894,7 +895,7 @@ static LRESULT CALLBACK picker_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, m, wp, lp);
 }
 
-static void open_picker(HWND notify) {
+static HWND open_picker(HWND notify) {
     ++g_modal;
     Picker* p = new Picker();
     p->notify = notify;
@@ -905,16 +906,20 @@ static void open_picker(HWND notify) {
     p->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, PICKER_CLASS, L"", WS_POPUP, p->ox, p->oy, p->w, p->h, nullptr, nullptr,
                               GetModuleHandleW(nullptr), p);
     picker_draw(p);
-    ShowWindow(p->hwnd, SW_SHOW);
-    SetForegroundWindow(p->hwnd);
-    SetFocus(p->hwnd);
+    HWND h = p->hwnd;
+    if (!test_quiet()) {
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+        SetFocus(h);
+    }
+    return h;
 }
 
 // ------------------------------------------------------------------------------------------------ the main window
 enum {
     ID_R_ZONE = 1, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_ZONE_LBL, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_QUALITY, ID_SOUND,
     ID_CURSOR, ID_CLICKS, ID_MIC_K, ID_MIC, ID_CAM_K, ID_CORNER, ID_CAM, ID_H_WHAT, ID_H_OPT, ID_H_CARDS, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_LBL,
-    ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_LBL, ID_OUTRO_SECS, ID_DIR_LBL, ID_DIR_BTN, ID_LINE, ID_REC, ID_STOP, ID_HIDE, ID_STATUS, ID_PLAY,
+    ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_LBL, ID_OUTRO_SECS, ID_DIR_LBL, ID_DIR_BTN, ID_LINE, ID_REC, ID_STOP, ID_HIDE, ID_STATUS, ID_FORMAT, ID_SHOT, ID_PLAY,
     ID_FOLDER, ID_ABOUT, ID_KEYS
 };
 
@@ -959,6 +964,8 @@ struct MainWindow : FormWindow {
     bool click_watch = false, prev_down[2] = {false, false};
     bool hide_key = false;                                     // F11 is registered: a hidden window can come back
     bool testing = false;
+    double shot_until = 0;                                     // while recording: the screenshot is said for a moment
+    wstring shot_text;
     bool tray_on = false;
     int tray_state = -1;                                       // what the icon shows now
     HICON tray_icons[TRAY_STATES] = {};
@@ -982,6 +989,8 @@ struct MainWindow : FormWindow {
     void set_status(const wstring& text, const wstring& red = L"");
     void start_recording();
     void record_or_pause();
+    void screenshot();
+    bool saved_folder();
     void tray_show();
     void tray_update();
     void tray_remove();
@@ -1034,6 +1043,8 @@ void MainWindow::build() {
     f.add(K_LIST, ID_APPS);
     f.add(K_BUTTON, ID_REFRESH, L"Refresh");
     f.add(K_HEADER, ID_H_OPT, L"Options");
+    f.add(K_COMBO, ID_FORMAT)->items = {L"MP4 video", L"AVI, uncompressed", L"PNG sequence"};
+    w(ID_FORMAT)->sel = 0;
     Widget* q = f.add(K_COMBO, ID_QUALITY);
     for (auto& p : PROFILES) q->items.push_back(p.label);
     f.add(K_CHECK, ID_SOUND, L"Sound of the PC");
@@ -1077,12 +1088,13 @@ void MainWindow::build() {
     f.add(K_LINE, ID_LINE);
     f.add(K_BUTTON, ID_REC, L"Record   F5");
     f.add(K_BUTTON, ID_STOP, L"Stop and save   F6");
+    f.add(K_BUTTON, ID_SHOT, L"Screenshot   F7");
     f.add(K_BUTTON, ID_HIDE, L"Hide   F11");
     f.add(K_STATUS, ID_STATUS);
     f.add(K_BUTTON, ID_PLAY, L"Play");
     f.add(K_BUTTON, ID_FOLDER, L"Show in folder");
     f.add(K_BUTTON, ID_ABOUT, L"About");
-    f.add(K_CHECK, ID_KEYS, L"F5, F6 and F11 work from any program");
+    f.add(K_CHECK, ID_KEYS, L"F5, F6, F7 and F11 work from any program");
 }
 
 void MainWindow::layout() {
@@ -1116,7 +1128,8 @@ void MainWindow::layout() {
     y += 14;
     place(ID_H_OPT, M, y, IW, 16);
     y += 22;
-    place(ID_QUALITY, M, y, IW, 26);
+    place(ID_FORMAT, M, y, 170, 26);
+    place(ID_QUALITY, M + 178, y, IW - 178, 26);
     y += 34;
     place(ID_SOUND, M, y, 140, 22);
     place(ID_CURSOR, M + 150, y, 130, 22);
@@ -1144,10 +1157,10 @@ void MainWindow::layout() {
     y += 36;
     place(ID_LINE, M, y, IW, 8);
     y += 14;
-    int bw = (IW - 16) / 3;
-    place(ID_REC, M, y, bw, 32);
-    place(ID_STOP, M + bw + 8, y, bw, 32);
-    place(ID_HIDE, M + 2 * (bw + 8), y, bw, 32);
+    place(ID_REC, M, y, 110, 32);
+    place(ID_STOP, M + 116, y, 150, 32);
+    place(ID_SHOT, M + 272, y, 136, 32);
+    place(ID_HIDE, M + 414, y, 82, 32);
     y += 42;
     // the status: as high as its text needs (two lines at least)
     {
@@ -1164,8 +1177,9 @@ void MainWindow::layout() {
         y += hh + 6;
     }
     bool has_last = !last.empty();
-    place(ID_PLAY, M, y, 70, 26, has_last);
-    place(ID_FOLDER, M + 78, y, 120, 26, has_last);
+    bool play = has_last && !saved_folder();                   // a folder of pictures is only shown
+    place(ID_PLAY, M, y, 70, 26, play);
+    place(ID_FOLDER, play ? M + 78 : M, y, 120, 26, has_last);
     place(ID_ABOUT, M + IW - 80, y, 80, 26);
     y += 34;
     place(ID_KEYS, M, y, IW, 22);
@@ -1276,10 +1290,12 @@ void MainWindow::update() {
     w(ID_REC)->enabled = !b && (recording || (!ffmpeg.empty() && target().kind != Target::NONE));
     w(ID_REC)->text = !recording ? L"Record   F5" : rec->paused() ? L"Resume   F5" : L"Pause   F5";
     w(ID_STOP)->enabled = recording && !b;
+    w(ID_SHOT)->enabled = !b && target().kind != Target::NONE;
     bool free = !recording && !b;
     for (int id : {ID_R_ZONE, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_SOUND, ID_CURSOR, ID_CLICKS,
-                   ID_QUALITY, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_SECS, ID_DIR_BTN})
+                   ID_QUALITY, ID_FORMAT, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_SECS, ID_DIR_BTN})
         w(id)->enabled = free;
+    w(ID_QUALITY)->enabled = free && w(ID_FORMAT)->sel <= 0;          // the compression is the MP4's
     bool has_mic = w(ID_MIC)->items.empty() || w(ID_MIC)->item_text() != L"no microphone found";
     w(ID_MIC_K)->enabled = free && has_mic;
     w(ID_MIC)->enabled = free && has_mic;
@@ -1288,7 +1304,7 @@ void MainWindow::update() {
     w(ID_CAM)->enabled = free && has_cam;
     w(ID_CORNER)->enabled = free;
     w(ID_ABOUT)->enabled = free;                               // a box open while the video is saved would hold the closing of the program
-    w(ID_PLAY)->visible = !last.empty();
+    w(ID_PLAY)->visible = !last.empty() && !saved_folder();
     w(ID_FOLDER)->visible = !last.empty();
     tray_update();
     form.redraw();
@@ -1362,7 +1378,7 @@ void MainWindow::toggle_hidden() {
 void MainWindow::register_keys(bool on) {
     wstring failed;
     hide_key = false;
-    for (int i = 1; i <= 3; ++i) {
+    for (int i = 1; i <= 4; ++i) {
         UnregisterHotKey(form.hwnd, i);
         if (!on) continue;
         bool got = RegisterHotKey(form.hwnd, i, MOD_NOREPEAT, KEY_VK[i]) != 0;
@@ -1378,6 +1394,7 @@ void MainWindow::hotkey(int id) {
     if (id == 1) record_or_pause();
     else if (id == 2) stop_recording();
     else if (id == 3) toggle_hidden();
+    else if (id == 4) screenshot();
 }
 
 void MainWindow::edit_card(int i) {
@@ -1409,6 +1426,97 @@ void MainWindow::record_or_pause() {
     update();
 }
 
+// a picture as Screenshot-date-time.png in the folder of the videos, numbered when several come in the same second; empty when it failed
+static fs::path save_picture(HBITMAP bm, const wstring& folder) {
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    time_t tt = time(nullptr);
+    tm lt;
+    localtime_s(&lt, &tt);
+    char stamp[64];
+    strftime(stamp, sizeof stamp, "Screenshot-%Y%m%d-%H%M%S", &lt);
+    fs::path p = fs::path(folder) / (W(stamp) + L".png");
+    int k = 2;
+    while (fs::exists(p, ec) && k < 10000) p = fs::path(folder) / (W(stamp) + L"-" + std::to_wstring(k++) + L".png");
+    if (fs::exists(p, ec)) return fs::path();
+    CLSID png;
+    CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &png);         // the PNG encoder
+    Bitmap picture(bm, nullptr);
+    return picture.Save(p.c_str(), &png, nullptr) == Ok ? p : fs::path();
+}
+
+bool MainWindow::saved_folder() {
+    std::error_code ec;
+    return !last.empty() && fs::is_directory(last, ec);
+}
+
+// a picture of what is chosen (zone, screen, window), one of each ticked application; saved as PNG, the last one also in the clipboard.
+// During a recording no window is moved: one picture, the recording is not touched
+void MainWindow::screenshot() {
+    if (busy || g_modal > 0 || !w(ID_SHOT)->enabled) return;
+    Target t = target();
+    if (t.kind == Target::NONE) return;
+    vector<HWND> subjects;                                     // the windows to take, none for a zone or a screen
+    if (t.kind == Target::WINDOW) {
+        subjects.push_back(t.hwnd);
+    } else if (t.kind == Target::APPS) {
+        HWND front = t.apps[0].hwnd;                           // the ticked application in front, else the first one: taken last, it stays in front
+        for (auto& a : t.apps)
+            if (a.hwnd == GetForegroundWindow()) front = a.hwnd;
+        if (!rec)
+            for (auto& a : t.apps)
+                if (a.hwnd != front) subjects.push_back(a.hwnd);
+        subjects.push_back(front);
+    }
+    int taken = 0, saved_files = 0;
+    bool copied = false;
+    fs::path file;
+    R4 size;
+    auto take = [&](R4 r) {
+        HBITMAP bm = grab_screen(r, w(ID_CURSOR)->checked);
+        if (!bm) return;
+        ++taken;
+        size = r;
+        copied = bitmap_to_clipboard(form.hwnd, bm);
+        fs::path f = save_picture(bm, out_dir);                // pictures taken one after the other: each one is also a file
+        DeleteObject(bm);
+        trace(::F("screenshot %d %dx%d ", (int)copied, r.w, r.h) + U(f.wstring()));
+        if (!f.empty()) {
+            file = f;
+            ++saved_files;
+        }
+    };
+    if (subjects.empty()) take(t.r);
+    for (HWND h : subjects) {
+        if (!IsWindow(h)) continue;
+        if (!rec && h != GetForegroundWindow()) {
+            bool was_min = is_minimized(h);
+            bring_to_front(h);
+            Sleep(was_min ? 1000 : 400);
+        }
+        if (!is_minimized(h)) take(window_rect(h));
+    }
+    if (!taken) {
+        set_status(L"No screenshot: there is nothing to take on the screen.");
+        return;
+    }
+    wstring text;
+    if (saved_files > 1) text = fmt_w("%d screenshots saved, the last one: ", saved_files) + file.filename().wstring() + (copied ? L", also in the clipboard" : L"");
+    else if (saved_files) text = L"Screenshot saved: " + file.filename().wstring() + (copied ? L", and in the clipboard" : L"; the clipboard refused it");
+    else text = copied ? L"Screenshot in the clipboard, but the PNG could not be written in the folder" : L"The screenshot could not be copied nor saved";
+    text += fmt_w("  (%d x %d).", size.w, size.h);
+    if (rec) {
+        shot_until = now() + 3;
+        shot_text = saved_files ? L"screenshot saved" : L"screenshot not saved";
+        tick();
+        return;
+    }
+    if (saved_files) last = file.wstring();
+    set_status(text);
+    update();
+    layout();
+}
+
 void MainWindow::start_recording() {
     if (rec || busy || !w(ID_REC)->enabled) return;
     Target t = target();
@@ -1425,6 +1533,7 @@ void MainWindow::start_recording() {
     bool mic = w(ID_MIC_K)->checked && w(ID_MIC_K)->enabled;
     pending.reset(new Recording(ffmpeg, t, out_dir, w(ID_SOUND)->checked, w(ID_CURSOR)->checked, PROFILES[std::max(0, w(ID_QUALITY)->sel)].key, webcam, corner,
                                 mic, w(ID_MIC)->enabled ? w(ID_MIC)->item_text() : L""));
+    pending->format = FORMATS[std::max(0, std::min(2, w(ID_FORMAT)->sel))];
     HWND hw = form.hwnd;
     Recording* r = pending.get();
     std::thread([r, hw] {
@@ -1490,7 +1599,8 @@ void MainWindow::tick() {
     if (rec->audio) snd = rec->audio->ok ? L", with sound" : L", no sound card";
     if (rec->mic) snd += rec->mic->ok ? L", with the microphone" : L", microphone not available";
     if ((rec->audio && rec->audio->lost) || (rec->mic && rec->mic->lost)) snd += L", SOUND DEVICE LOST";
-    wstring enc = rec->live_encoder == "cpu" ? L"" : L", graphics card";
+    wstring enc = rec->lossless() ? L", lossless" : rec->live_encoder == "cpu" ? L"" : L", graphics card";
+    if (now() < shot_until) enc += L", " + shot_text;
     wstring sz = size_text(rec->disk_bytes());
     const wchar_t* tag = rec->paused() ? L"PAUSE" : L"REC";
     set_status(L"  " + clock_text(s) + L"   " + sz + snd + enc, tag);
@@ -1534,6 +1644,22 @@ void MainWindow::stop_recording() {
     }).detach();
 }
 
+// the bytes of a video, or of the files of a folder of pictures
+static unsigned long long saved_size(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::is_directory(p, ec)) {
+        auto n = fs::file_size(p, ec);
+        return ec ? 0 : (unsigned long long)n;
+    }
+    unsigned long long total = 0;
+    for (auto& e : fs::directory_iterator(p, ec)) {
+        std::error_code e2;
+        auto n = e.file_size(e2);
+        if (!e2) total += (unsigned long long)n;
+    }
+    return total;
+}
+
 void MainWindow::saved() {
     trace("saved " + U(done_path) + " err " + U(done_err));
     busy = false;
@@ -1541,7 +1667,7 @@ void MainWindow::saved() {
         last = done_path;
         std::error_code ec;
         set_status(L"Saved: " + fs::path(last).filename().wstring() + L"  (" + clock_text((int)(done_secs + 0.5)) + L", " +
-                   size_text((unsigned long long)fs::file_size(last, ec)) + L")" + note);
+                   size_text(saved_size(last)) + L")" + note);
     } else {
         set_status(L"Not saved: " + (done_err.empty() ? L"unknown error" : done_err) + note);
     }
@@ -1555,7 +1681,7 @@ void MainWindow::saved() {
             return;
         }
     }
-    if (!IsWindowVisible(form.hwnd)) {
+    if (!IsWindowVisible(form.hwnd) && !test_quiet()) {
         ShowWindow(form.hwnd, SW_SHOW);
         exclude();
     }
@@ -1618,6 +1744,18 @@ void MainWindow::action(Widget& wd) {
             form.redraw();
             break;
         }
+        case ID_FORMAT: {
+            update();
+            int vw, vh;
+            video_size(vw, vh);
+            if (wd.sel == 1) set_status(fmt_w("Uncompressed AVI at the full size: about %.1f GB a minute.", (double)(vw / 2 * 2) * (vh / 2 * 2) * 3 * 30 * 60 / 1073741824.0));
+            else if (wd.sel == 2) set_status(L"A folder of PNG pictures at the full size, 30 a second, with the sound in sound.wav.");
+            else set_status(L"");
+            break;
+        }
+        case ID_SHOT:
+            screenshot();
+            break;
         case ID_REC:
             record_or_pause();
             break;
@@ -1631,7 +1769,7 @@ void MainWindow::action(Widget& wd) {
             if (!last.empty()) ShellExecuteW(nullptr, L"open", last.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             break;
         case ID_FOLDER:
-            if (!last.empty() && [&] { std::error_code e; return fs::is_regular_file(last, e); }()) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + last + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+            if (!last.empty() && [&] { std::error_code e; return fs::exists(last, e); }()) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + last + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
             break;
         case ID_ABOUT:
             about_box(form.hwnd);
@@ -1654,6 +1792,8 @@ void MainWindow::load_settings() {
     for (size_t i = 0; i < 3; ++i)
         if (q == PROFILES[i].key) w(ID_QUALITY)->sel = (int)i;
     if (w(ID_QUALITY)->sel < 0) w(ID_QUALITY)->sel = 1;
+    string fmt = ini.get("format", "mp4");
+    w(ID_FORMAT)->sel = fmt == "avi" ? 1 : fmt == "png" ? 2 : 0;
     w(ID_SOUND)->checked = ini.get_bool("sound", true);
     w(ID_CURSOR)->checked = ini.get_bool("cursor", true);
     w(ID_CLICKS)->checked = ini.get_bool("clicks", false);
@@ -1702,6 +1842,7 @@ void MainWindow::save_settings() {
     ini.set_bool("cursor", w(ID_CURSOR)->checked);
     ini.set_bool("clicks", w(ID_CLICKS)->checked);
     ini.set("quality", PROFILES[std::max(0, w(ID_QUALITY)->sel)].key);
+    ini.set("format", FORMATS[std::max(0, std::min(2, w(ID_FORMAT)->sel))]);
     if (w(ID_CAM)->item_text() != L"no camera found") ini.set_bool("webcam", w(ID_CAM_K)->checked);          // unplugged: the choice is kept
     static const char* corners[4] = {"bl", "br", "tl", "tr"};
     ini.set("corner", corners[std::max(0, std::min(3, w(ID_CORNER)->sel))]);
@@ -1723,6 +1864,7 @@ void MainWindow::save_settings() {
 }
 
 bool MainWindow::on_close() {
+    if (test_quiet() && (busy || rec)) return true;            // tests: no question on the screen, what was recorded is left where it is
     if (busy) {
         ModalGuard guard;
         MessageBoxW(form.hwnd, L"The video is starting or being saved: wait a moment before quitting.", APP_NAME, MB_OK | MB_ICONINFORMATION);
@@ -1807,7 +1949,7 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
             return 0;
         case WM_KEYDOWN:                                       // when the keys are not global, they still work in the window
             if (!w(ID_KEYS)->checked) {
-                int id = wp == VK_F5 ? 1 : wp == VK_F6 ? 2 : wp == VK_F11 ? 3 : 0;
+                int id = wp == VK_F5 ? 1 : wp == VK_F6 ? 2 : wp == VK_F11 ? 3 : wp == VK_F7 ? 4 : 0;
                 if (id) {
                     if (!(lp & (1 << 30))) hotkey(id);           // a key held down is one press
                     return 0;
@@ -1860,7 +2002,7 @@ static bool register_windows(HINSTANCE inst) {
 int picker_test(const wstring& out_file) {
     if (!register_windows(GetModuleHandleW(nullptr))) return 1;
     HWND host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    open_picker(host);
+    HWND picker = open_picker(host);
     auto pump = [&](int ms) {
         double end = now() + ms / 1000.0;
         while (now() < end) {
@@ -1870,15 +2012,26 @@ int picker_test(const wstring& out_file) {
         }
     };
     pump(400);
-    SetCursorPos(500, 400);
-    pump(100);
-    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-    pump(150);
-    SetCursorPos(650, 500);
-    pump(100);
-    SetCursorPos(800, 650);
-    pump(150);
-    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    POINT at = {500, 400};
+    if (test_quiet()) {                                        // the messages of a drag, the pointer of the PC stays where it is
+        g_test_cursor = &at;
+        SendMessageW(picker, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+        at = {650, 500};
+        SendMessageW(picker, WM_MOUSEMOVE, MK_LBUTTON, 0);
+        at = {800, 650};
+        SendMessageW(picker, WM_LBUTTONUP, 0, 0);
+        g_test_cursor = nullptr;
+    } else {
+        SetCursorPos(500, 400);
+        pump(100);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        pump(150);
+        SetCursorPos(650, 500);
+        pump(100);
+        SetCursorPos(800, 650);
+        pump(150);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
     string res = "no answer";
     double end = now() + 3;
     while (now() < end) {
@@ -1922,7 +2075,7 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
                     if (wcscmp(cls, FORM_CLASS) == 0 && (wcscmp(title, APP_NAME) == 0 || wcsncmp(title, L"REC ", 4) == 0 || wcsncmp(title, L"PAUSE ", 6) == 0)) ((Find*)lp)->found = h;
                     return TRUE;
                 }, (LPARAM)&f);
-            if (f.found) {
+            if (f.found && !test_quiet()) {
                 ShowWindow(f.found, IsIconic(f.found) ? SW_RESTORE : SW_SHOW);
                 SetForegroundWindow(f.found);
             }
@@ -1954,7 +2107,7 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
     mw->refresh_windows();
     mw->layout();
     mw->update();
-    mw->register_keys(mw->w(ID_KEYS)->checked);
+    mw->register_keys(mw->w(ID_KEYS)->checked && !test_quiet());
     if (mw->ffmpeg.empty()) mw->set_status(L"ffmpeg.exe was not found: the recording is not possible.");
     if (shot_path.empty()) mw->tray_show();
     if (shot_path.empty())
@@ -1962,7 +2115,7 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
             fs::path kept = purge_stale_temp();
             if (!kept.empty()) PostMessageW(hw, WM_APP_KEPT, 0, (LPARAM) new wstring(kept.wstring()));
         }).detach();
-    ShowWindow(hw, show);
+    ShowWindow(hw, test_quiet() ? SW_HIDE : show);
     UpdateWindow(hw);
     if (shot_path.rfind(L"click:", 0) == 0) {                  // tests: real mouse messages on the main window, then what became of the boxes
         auto click = [&](int id) {

@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.3.0
+// Version du fichier : 1.4.0
 // Fonction du fichier : Entry point of Grabber: handles the command line test modes, otherwise starts the main window.
 
 // Command line, for tests (otherwise the program is a window):
@@ -20,6 +20,13 @@ static void progress(const fs::path& dir, const string& s) {
     fclose(f);
 }
 
+// tests without a window: another picture takes the place of the one that stands for the screen
+static void put_picture(const fs::path& from) {
+    wstring to = test_source(), tmp = to + L".new";
+    CopyFileW(from.c_str(), tmp.c_str(), FALSE);
+    for (int i = 0; i < 200 && !MoveFileExW(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING); ++i) Sleep(5);        // ffmpeg is reading it
+}
+
 static int rec_test(const vector<wstring>& a) {
     // a: outdir seconds x y w h [sound] [cam]
     fs::path out = a[0];
@@ -29,7 +36,7 @@ static int rec_test(const vector<wstring>& a) {
     wstring ff = find_ffmpeg();
     log += "ffmpeg: " + U(ff) + "\n";
     { string o, e; int rc = run_capture({ff, L"-hide_banner", L"-encoders"}, o, e, 15000); log += F("encoders rc %d out %d err %d has_mf %d\n", rc, (int)o.size(), (int)e.size(), (int)(o.find("h264_mf") != string::npos)); }
-    { string o, e; int rc = run_capture({ff, L"-hide_banner", L"-loglevel", L"error", L"-f", L"lavfi", L"-i", L"testsrc=size=1280x720:rate=30", L"-frames:v", L"15", L"-pix_fmt", L"nv12", L"-c:v", L"h264_mf", L"-hw_encoding", L"1", L"-rate_control", L"quality", L"-quality", L"68", L"-f", L"null", L"-"}, o, e, 30000); log += F("mf rc %d err [%s]\n", rc, e.c_str()); }
+    if (!test_quiet()) { string o, e; int rc = run_capture({ff, L"-hide_banner", L"-loglevel", L"error", L"-f", L"lavfi", L"-i", L"testsrc=size=1280x720:rate=30", L"-frames:v", L"15", L"-pix_fmt", L"nv12", L"-c:v", L"h264_mf", L"-hw_encoding", L"1", L"-rate_control", L"quality", L"-quality", L"68", L"-f", L"null", L"-"}, o, e, 30000); log += F("mf rc %d err [%s]\n", rc, e.c_str()); }
     double t_hw = now();
     auto hw = hardware_encoders(ff);
     log += F("hw probe %.2f s, %d found\n", now() - t_hw, (int)hw.size());
@@ -39,12 +46,15 @@ static int rec_test(const vector<wstring>& a) {
     t.r = {_wtoi(a[2].c_str()), _wtoi(a[3].c_str()), _wtoi(a[4].c_str()), _wtoi(a[5].c_str())};
     bool sound = false, use_mic = false;
     wstring cam;
+    string format = "mp4";
     for (size_t i = 6; i < a.size(); ++i) {
         if (a[i] == L"sound") sound = true;
         else if (a[i] == L"mic") use_mic = true;
+        else if (a[i] == L"avi" || a[i] == L"png") format = U(a[i]);
         else if (a[i].rfind(L"cam:", 0) == 0) cam = a[i].substr(4);
     }
     Recording rec(ff, t, out, sound, true, "web", cam, "br", use_mic, L"");
+    rec.format = format;
     progress(out, "starting");
     bool ok = rec.start();
     progress(out, "started");
@@ -64,7 +74,8 @@ static int rec_test(const vector<wstring>& a) {
     return ok ? 0 : 2;
 }
 
-// --apps-test outdir titleA titleB titleC : A and B are recorded, C is not; the front window goes A, C, B, A (2 s, 2 s, 2 s, 1 s), with the camera and an intro
+// --apps-test outdir titleA titleB titleC : A and B are recorded, C is not; the front window goes A, C, B, A (2 s, 2 s, 2 s, 1 s), with the camera and an intro.
+// Quiet: A and B are hidden windows of ours, the pictures front_a.bmp, front_b.bmp and front_c.bmp beside the source show each one in front
 static int apps_test(const vector<wstring>& a) {
     fs::path out = a[0];
     std::error_code ec;
@@ -72,10 +83,21 @@ static int apps_test(const vector<wstring>& a) {
     string log;
     wstring ff = find_ffmpeg();
     HWND ha = nullptr, hb = nullptr, hc = nullptr;
-    for (auto& w : windows(nullptr)) {
-        if (w.title == a[1]) ha = w.hwnd;
-        if (w.title == a[2]) hb = w.hwnd;
-        if (w.title == a[3]) hc = w.hwnd;
+    bool quiet = test_quiet() && !test_source().empty();
+    if (quiet) {
+        auto hidden = [](const wstring& title, int x, int y, int w, int h) {
+            return CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", title.c_str(), WS_POPUP, x, y, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        };
+        ha = hidden(a[1], 100, 100, 600, 400);
+        hb = hidden(a[2], 300, 200, 640, 420);
+        hc = GetDesktopWindow();                               // a window of another program
+        g_test_front = ha;
+    } else {
+        for (auto& w : windows(nullptr)) {
+            if (w.title == a[1]) ha = w.hwnd;
+            if (w.title == a[2]) hb = w.hwnd;
+            if (w.title == a[3]) hc = w.hwnd;
+        }
     }
     if (!ha || !hb || !hc) {
         write_text_file(out / L"result.txt", "windows not found\n");
@@ -85,6 +107,7 @@ static int apps_test(const vector<wstring>& a) {
     t.kind = Target::APPS;
     t.apps = {{ha, a[1]}, {hb, a[2]}};
     Recording rec(ff, t, out, false, false, "web", L"test:1", "tr", false, L"");
+    if (a.size() > 4) rec.format = U(a[4]);
     bool ok = rec.start();
     log += F("start: %d  area %dx%d  out %dx%d\n", ok, rec.w, rec.h, rec.out_w, rec.out_h);
     if (ok) {
@@ -95,6 +118,10 @@ static int apps_test(const vector<wstring>& a) {
         rec.intro = std::make_pair(ip.wstring(), 2.0);
         struct Step { HWND h; int ms; } steps[4] = {{ha, 2000}, {hc, 2000}, {hb, 2000}, {ha, 1000}};
         for (auto& s : steps) {
+            if (quiet) {
+                g_test_front = s.h;
+                put_picture(fs::path(test_source()).parent_path() / (s.h == ha ? L"front_a.bmp" : s.h == hb ? L"front_b.bmp" : L"front_c.bmp"));
+            }
             bring_to_front(s.h);
             Sleep(s.ms);
         }
@@ -107,11 +134,13 @@ static int apps_test(const vector<wstring>& a) {
     return ok ? 0 : 2;
 }
 
-// --sync-test outdir tone.wav : a window of ours turns white and a tone starts in the same moment, both are recorded (zone and sound of the PC)
+// --sync-test outdir tone.wav [white.bmp] : a window of ours turns white and a tone starts in the same moment, both are recorded (zone and sound
+// of the PC). Quiet: no window, the picture that stands for the screen is replaced by white.bmp
 static int sync_test(const vector<wstring>& a) {
     fs::path out = a[0];
     std::error_code ec;
     fs::create_directories(out, ec);
+    bool quiet = test_quiet() && !test_source().empty() && a.size() > 2;
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW;
@@ -119,7 +148,9 @@ static int sync_test(const vector<wstring>& a) {
     wc.lpszClassName = L"GrabberSyncTest";
     wc.hbrBackground = CreateSolidBrush(RGB(0, 0, 0));
     RegisterClassW(&wc);
-    HWND h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 300, 200, 640, 360, nullptr, nullptr, inst, nullptr);
+    HWND h = quiet ? nullptr
+                   : CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 300, 200, 640, 360, nullptr, nullptr, inst,
+                                     nullptr);
     auto pump = [&](double sec) {
         double end = now() + sec;
         while (now() < end) {
@@ -137,9 +168,13 @@ static int sync_test(const vector<wstring>& a) {
     bool ok = rec.start();
     if (ok) {
         pump(2.0);
-        SetClassLongPtrW(h, GCLP_HBRBACKGROUND, (LONG_PTR)CreateSolidBrush(RGB(255, 255, 255)));
-        InvalidateRect(h, nullptr, TRUE);
-        UpdateWindow(h);
+        if (quiet) {
+            put_picture(a[2]);
+        } else {
+            SetClassLongPtrW(h, GCLP_HBRBACKGROUND, (LONG_PTR)CreateSolidBrush(RGB(255, 255, 255)));
+            InvalidateRect(h, nullptr, TRUE);
+            UpdateWindow(h);
+        }
         PlaySoundW(a[1].c_str(), nullptr, SND_FILENAME | SND_ASYNC);
         pump(3.0);
         wstring path = rec.stop_and_save();
@@ -147,7 +182,7 @@ static int sync_test(const vector<wstring>& a) {
     } else {
         log += "error: " + U(rec.get_error()) + "\n";
     }
-    DestroyWindow(h);
+    if (h) DestroyWindow(h);
     write_text_file(out / L"result.txt", log);
     return ok ? 0 : 2;
 }

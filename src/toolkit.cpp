@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.3.0
+// Version du fichier : 1.4.0
 // Fonction du fichier : Implementation of the hand-drawn widget set: buttons, check boxes, combo boxes, lists, spin boxes and sliders.
 
 #include "toolkit.h"
@@ -440,7 +440,7 @@ LRESULT Form::handle(HWND h, UINT m, WPARAM wp, LPARAM lp, bool& handled) {
                 close_popup();
                 return 0;
             }
-            SetFocus(h);
+            if (IsWindowVisible(h)) SetFocus(h);
             Widget* w = hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (!w || !w->enabled) return 0;
             if (w->focusable()) focus_ = w;
