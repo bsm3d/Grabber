@@ -61,7 +61,8 @@ static int rec_test(const vector<wstring>& a) {
     progress(out, "starting");
     bool ok = rec.start();
     progress(out, "started");
-    log += F("start: %d  size %dx%d  out %dx%d  live encoder %s\n", ok, rec.w, rec.h, rec.out_w, rec.out_h, rec.live_encoder.c_str());
+    log += F("start: %d  size %dx%d  out %dx%d  live encoder %s  source %s\n", ok, rec.w, rec.h, rec.out_w, rec.out_h, rec.live_encoder.c_str(),
+             rec.live_source.c_str());
     if (!ok) {
         log += "error: " + U(rec.get_error()) + "\n";
     } else {

@@ -785,31 +785,60 @@ static void spawn_ripple(int x, int y, bool right) {
 }
 
 // ------------------------------------------------------------------------------------------------ the zone picker
+// the picture of the veil is kept from one move of the mouse to the next: only what changed is drawn again and sent to the screen.
+// A new picture of the whole desktop at each move was 9 MB here, about 66 MB on two 4K screens
 struct Picker {
     HWND hwnd = nullptr, notify = nullptr;
     int ox = 0, oy = 0, w = 0, h = 0;
     bool dragging = false, answered = false;
     POINT a{}, b{};                                            // physical pixels of the screen
+    HDC mem = nullptr;
+    HBITMAP bm = nullptr;
+    HGDIOBJ old = nullptr;
+    void* bits = nullptr;
+    RECT drawn{};                                              // what the last drawing put over the veil
+    ~Picker() {
+        if (mem) {
+            SelectObject(mem, old);
+            DeleteDC(mem);
+        }
+        if (bm) DeleteObject(bm);
+    }
 };
 
 static void picker_draw(Picker* p) {
     HDC scr = GetDC(nullptr);
-    HDC mem = CreateCompatibleDC(scr);
-    BITMAPINFO bi{};
-    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), p->w, -p->h, 1, 32, BI_RGB};
-    void* bits = nullptr;
-    HBITMAP bm = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HGDIOBJ old = SelectObject(mem, bm);
+    bool first = !p->mem;
+    if (first) {
+        BITMAPINFO bi{};
+        bi.bmiHeader = {sizeof(BITMAPINFOHEADER), p->w, -p->h, 1, 32, BI_RGB};
+        p->bm = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &p->bits, nullptr, 0);
+        if (!p->bm) {
+            ReleaseDC(nullptr, scr);
+            return;
+        }
+        p->mem = CreateCompatibleDC(scr);
+        p->old = SelectObject(p->mem, p->bm);
+    }
+    RECT all = {0, 0, p->w, p->h}, now_r = all, dirty = all;
+    int x = std::min(p->a.x, p->b.x) - p->ox, y = std::min(p->a.y, p->b.y) - p->oy;
+    int rw = abs(p->b.x - p->a.x), rh = abs(p->b.y - p->a.y);
+    if (p->dragging) {
+        now_r = {x - 3, std::max(0, y - 26), x + std::max(rw, 140) + 3, y + rh + 3};        // the frame, its pen and its label above it
+        if (!first) {
+            UnionRect(&dirty, &p->drawn, &now_r);
+            IntersectRect(&dirty, &dirty, &all);
+        }
+    }
     {
-        Bitmap bmp(p->w, p->h, p->w * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+        Bitmap bmp(p->w, p->h, p->w * 4, PixelFormat32bppPARGB, (BYTE*)p->bits);
         Graphics g(&bmp);
         g.SetCompositingMode(CompositingModeSourceCopy);
-        g.Clear(Color(110, 0, 0, 0));
+        SolidBrush veil(Color(110, 0, 0, 0));
+        g.FillRectangle(&veil, (INT)dirty.left, (INT)dirty.top, (INT)(dirty.right - dirty.left), (INT)(dirty.bottom - dirty.top));
         g.SetTextRenderingHint(TextRenderingHintAntiAlias);
         FontFamily fam(L"Segoe UI");
         if (p->dragging) {
-            int x = std::min(p->a.x, p->b.x) - p->ox, y = std::min(p->a.y, p->b.y) - p->oy;
-            int rw = abs(p->b.x - p->a.x), rh = abs(p->b.y - p->a.y);
             SolidBrush clear(Color(1, 0, 0, 0));                // nearly invisible, but not transparent to the mouse
             g.FillRectangle(&clear, x, y, rw, rh);
             g.SetCompositingMode(CompositingModeSourceOver);
@@ -830,13 +859,12 @@ static void picker_draw(Picker* p) {
             g.DrawString(t.c_str(), -1, &font, RectF(0, 0, (REAL)p->w, (REAL)p->h), &sf, &white);
         }
     }
+    p->drawn = now_r;
     POINT src = {0, 0}, dst = {p->ox, p->oy};
     SIZE sz = {p->w, p->h};
     BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(p->hwnd, scr, &dst, &sz, mem, &src, 0, &bf, ULW_ALPHA);
-    SelectObject(mem, old);
-    DeleteObject(bm);
-    DeleteDC(mem);
+    UPDATELAYEREDWINDOWINFO info = {sizeof info, scr, &dst, &sz, p->mem, &src, 0, &bf, ULW_ALPHA, first ? nullptr : &dirty};
+    UpdateLayeredWindowIndirect(p->hwnd, &info);
     ReleaseDC(nullptr, scr);
 }
 

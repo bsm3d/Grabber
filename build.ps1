@@ -39,7 +39,7 @@ foreach ($s in $src) {
 # -I src: where windres finds the manifest named by grabber.rc (the icon stays at the root)
 & windres -DUNICODE -I src -O coff src\grabber.rc obj\grabber_res.o
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& g++ -municode -mwindows -static -static-libgcc -static-libstdc++ @objs obj\grabber_res.o -o Grabber.exe -lgdiplus -lgdi32 -luser32 -lole32 -loleaut32 -luuid -ldwmapi -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -ladvapi32 -lpropsys -lwinmm
+& g++ -municode -mwindows -static -static-libgcc -static-libstdc++ @objs obj\grabber_res.o -o Grabber.exe -lgdiplus -lgdi32 -luser32 -lole32 -loleaut32 -luuid -ldwmapi -ldxgi -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -ladvapi32 -lpropsys -lwinmm
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & strip Grabber.exe
 

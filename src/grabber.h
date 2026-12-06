@@ -207,6 +207,7 @@ public:
     int fps = 30;
     int w = 0, h = 0, out_w = 0, out_h = 0;
     string live_encoder = "cpu";
+    string live_source = "gdigrab";                            // "ddagrab" (desktop duplication) or "gdigrab"
     string final_encoder = "cpu";
     fs::path dir;
     std::unique_ptr<AudioTrack> audio, mic;
@@ -225,7 +226,8 @@ private:
     vector<Seg> segments() const;
     string app_parts(int fps, const vector<Seg>& segs) const;
     const char* graph_pix() const { return lossless() ? "bgr24" : "yuv420p"; }
-    vector<wstring> final_cmd(const fs::path& main, const fs::path& out, bool has_audio, const string& enc, const vector<Seg>& segs) const;
+    vector<wstring> final_cmd(const vector<wstring>& vin, const vector<AudioTrack*>& tracks, const fs::path& out, const string& enc,
+                              const vector<Seg>& segs) const;
 
     wstring ffmpeg_, webcam_;
     fs::path out_dir_, video_;                                 // video_: the pattern of the pieces, video_000.mkv, video_001.mkv...
@@ -241,7 +243,7 @@ private:
     string quality_, corner_;
     bool cursor_;
     Proc proc_;
-    R4 area_;
+    R4 area_, cap_;                                            // cap_: the rectangle of the screen that is captured
     vector<HWND> apps_;
     std::set<DWORD> pids_;
     mutable std::mutex mu_;
