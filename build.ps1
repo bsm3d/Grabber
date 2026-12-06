@@ -13,7 +13,7 @@ Set-Location $here
 $mingw = if ($env:GRABBER_MINGW) { $env:GRABBER_MINGW } else { 'C:\msys64\ucrt64\bin' }
 $env:PATH = "$mingw;$env:PATH"
 $src = 'util', 'core', 'cards', 'toolkit', 'ui', 'main' | ForEach-Object { "src\$_.cpp" }
-$flags = '-std=c++17', '-O2', '-Wall', '-Wno-unknown-pragmas', '-Wno-unused-function', '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-DNTDDI_VERSION=0x0A000007'
+$flags = '-std=c++23', '-O2', '-Wall', '-Wno-unknown-pragmas', '-Wno-unused-function', '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-DNTDDI_VERSION=0x0A000007'
 if ($Syntax) {
     & g++ @flags -fsyntax-only @src
     exit $LASTEXITCODE

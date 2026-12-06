@@ -12,6 +12,9 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 
+#include <algorithm>
+#include <cstring>
+
 static void progress(const fs::path& dir, const string& s) {
     FILE* f = _wfopen((dir / L"progress.txt").c_str(), L"ab");
     if (!f) return;
@@ -134,6 +137,47 @@ static int apps_test(const vector<wstring>& a) {
     return ok ? 0 : 2;
 }
 
+// the tone is read and the sound output opened before the recording: PlaySound did both at the moment of playing,
+// which put 0.1 to 0.35 s between the picture and the sound
+struct Tone {
+    HWAVEOUT dev = nullptr;
+    WAVEHDR hdr{};
+    WAVEFORMATEX pcm{};
+    string wav;
+    bool open(const fs::path& p) {
+        if (!read_text_file(p, wav) || wav.size() < 12 || wav.compare(0, 4, "RIFF") || wav.compare(8, 4, "WAVE")) return false;
+        const WAVEFORMATEX* fmt = nullptr;
+        for (size_t i = 12; i + 8 <= wav.size();) {
+            DWORD n = 0;
+            std::memcpy(&n, &wav[i + 4], 4);
+            if (!wav.compare(i, 4, "fmt ") && n >= 16 && i + 8 + n <= wav.size()) {
+                fmt = (const WAVEFORMATEX*)&wav[i + 8];
+                if (n < 18) {                                  // a bare PCM header has no cbSize
+                    std::memcpy(&pcm, fmt, 16);
+                    fmt = &pcm;
+                }
+            } else if (!wav.compare(i, 4, "data") && fmt) {
+                hdr.lpData = &wav[i + 8];
+                hdr.dwBufferLength = (DWORD)std::min<size_t>(n, wav.size() - i - 8);
+                break;
+            }
+            i += 8 + (size_t)n + (n & 1);
+        }
+        if (!hdr.lpData || waveOutOpen(&dev, WAVE_MAPPER, fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return false;
+        if (waveOutPrepareHeader(dev, &hdr, sizeof hdr) == MMSYSERR_NOERROR) return true;
+        waveOutClose(dev);
+        dev = nullptr;
+        return false;
+    }
+    bool play() { return dev && waveOutWrite(dev, &hdr, sizeof hdr) == MMSYSERR_NOERROR; }
+    ~Tone() {
+        if (!dev) return;
+        waveOutReset(dev);
+        waveOutUnprepareHeader(dev, &hdr, sizeof hdr);
+        waveOutClose(dev);
+    }
+};
+
 // --sync-test outdir tone.wav [white.bmp] : a window of ours turns white and a tone starts in the same moment, both are recorded (zone and sound
 // of the PC). Quiet: no window, the picture that stands for the screen is replaced by white.bmp
 static int sync_test(const vector<wstring>& a) {
@@ -163,6 +207,8 @@ static int sync_test(const vector<wstring>& a) {
     Target t;
     t.kind = Target::REGION;
     t.r = {300, 200, 640, 360};
+    Tone tone;
+    tone.open(a[1]);
     Recording rec(find_ffmpeg(), t, out, true, false, "web", L"", "br", false, L"");
     string log;
     bool ok = rec.start();
@@ -175,7 +221,7 @@ static int sync_test(const vector<wstring>& a) {
             InvalidateRect(h, nullptr, TRUE);
             UpdateWindow(h);
         }
-        PlaySoundW(a[1].c_str(), nullptr, SND_FILENAME | SND_ASYNC);
+        if (!tone.play()) PlaySoundW(a[1].c_str(), nullptr, SND_FILENAME | SND_ASYNC);
         pump(3.0);
         wstring path = rec.stop_and_save();
         log += "saved: " + U(path) + "\nerror: " + U(rec.get_error()) + "\n";
