@@ -991,7 +991,8 @@ bool Recording::start() {
     // ddagrab: the screen is read on the graphics card instead of copied by GDI (measured on 1920 x 1200 at 30 fps: NVENC 43 % of a core
     // with gdigrab, 2 % with ddagrab; at 60 fps gdigrab drops pictures). It sees one screen: a capture over two keeps gdigrab
     R4 mon;
-    int out_idx = test ? -1 : dxgi_output(cap_, mon);
+    wchar_t gv[4];                                             // tests: GRABBER_GDIGRAB=1 records with gdigrab, to compare the two
+    int out_idx = test || GetEnvironmentVariableW(L"GRABBER_GDIGRAB", gv, 4) > 0 ? -1 : dxgi_output(cap_, mon);
     vector<wstring> dda;
     if (out_idx >= 0)
         add(dda, {"-f", "lavfi", "-i", F("ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d:offset_x=%d:offset_y=%d:video_size=%dx%d", out_idx, fps,
@@ -1271,7 +1272,10 @@ wstring Recording::stop_and_save() {
     // stopped and began its own length before; ffmpeg reads the stop key every 0.1 s or so, so that guess is a little early
     double vlen = 0;
     for (double d : media_durations(ffmpeg_, parts)) vlen += d;
-    double by_end = vlen > 0 ? t_stop - vlen : -1, by_wall = start_wall_ > 1e9 ? start_wall_ - wall_off_ : -1;
+    // ddagrab hands over a picture about one frame after the screen showed it (a window turning white with a tone, 3 runs each on 1920 x 1200:
+    // gdigrab -0.005 s between sound and picture, ddagrab -0.043 s): its date is put back by one frame
+    double late = live_source == "ddagrab" ? 1.0 / fps : 0;
+    double by_end = vlen > 0 ? t_stop - vlen : -1, by_wall = start_wall_ > 1e9 ? start_wall_ - wall_off_ - late : -1;
     if (by_wall > 0 && (by_end < 0 || std::abs(by_wall - by_end) < 1.0)) t_cap0_ = by_wall;
     else if (by_end > 0) t_cap0_ = by_end;
     else if (t_video_ >= 0) t_cap0_ = t_video_;

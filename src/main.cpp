@@ -194,8 +194,9 @@ static int sync_test(const vector<wstring>& a) {
     wc.hbrBackground = CreateSolidBrush(RGB(0, 0, 0));
     RegisterClassW(&wc);
     HWND h = quiet ? nullptr
-                   : CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 300, 200, 640, 360, nullptr, nullptr, inst,
-                                     nullptr);
+                   : CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, 300, 200, 640, 360, nullptr, nullptr,
+                                     inst, nullptr);
+    if (h) ShowWindow(h, SW_SHOWNOACTIVATE);                   // shown, but the keyboard stays where it was
     auto pump = [&](double sec) {
         double end = now() + sec;
         while (now() < end) {
