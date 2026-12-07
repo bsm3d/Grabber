@@ -1016,8 +1016,12 @@ bool Recording::start() {
     auto command = [&](bool from_dda, const string& key, bool& ready) {
         // NVENC takes the pictures where ddagrab leaves them, on the graphics card; anything else brings them back first
         bool on_card = from_dda && key == "nvenc";
-        // a picture shrunk on the card (scale_d3d11) is softer than lanczos and fringes the text in colour: only a capture that keeps its size is ready
-        ready = on_card && !lossless() && target.kind != Target::APPS && !has_cam() && out_w == w && out_h == h && fps == P.fps;
+        ready = on_card && !lossless() && target.kind != Target::APPS && !has_cam() && fps == P.fps;
+        // A bigger picture is shrunk while recording, by lanczos on the processor: on the card, scale_d3d11 is softer (36.7 dB against lanczos,
+        // about bilinear) and fringes the text in colour, and CUDA or Vulkan cannot take ddagrab's pictures here. About a quarter of a core
+        // on 1920 x 1200 (4 threads), against a whole second encode when saving
+        bool shrink = ready && (out_w != w || out_h != h);
+        if (shrink) on_card = false;
         string crop = "crop=trunc(iw/2)*2:trunc(ih/2)*2,format=" + pf;
         if (from_dda) crop = "hwdownload,format=bgra," + crop;
         if (test) crop = "settb=1/1000,setpts=(RTCTIME-RTCSTART)/(TB*1000000)," + crop;            // tests: a slow reading shortens nothing
@@ -1032,12 +1036,16 @@ bool Recording::start() {
             add(cmd, cam_input());
             if (on_card) add(cmd, {"-filter_complex", "[1:v]format=" + pf + "[cam]", "-map", "0:v", "-map", "[cam]"});
             else add(cmd, {"-filter_complex", "[0:v]" + crop + "[bg];[1:v]format=" + pf + "[cam]", "-map", "[bg]", "-map", "[cam]"});
+        } else if (shrink) {
+            add(cmd, {"-vf", F("hwdownload,format=bgra,scale=%d:%d:flags=lanczos:threads=4,setsar=1,format=yuv420p", out_w, out_h)});
         } else if (!on_card) {
             add(cmd, {"-vf", crop});
         }
         if (ready) {                                           // the quality of the chosen compression, at a steady rate as the final encode makes it
             add(cmd, video_args(key, P.crf, P.preset, P.maxrate, P.buf, true));
             add(cmd, {"-fps_mode", "cfr", "-r", std::to_string(fps)});
+            // BT.601, as NVENC turns the card's pictures and as the final encode says it (see final_cmd)
+            add(cmd, {"-colorspace", "bt470bg", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv"});
         } else {
             add(cmd, video_args(key, 20, "veryfast", nullptr, nullptr, true, wide));
         }
