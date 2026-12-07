@@ -6,7 +6,7 @@
 
 A small screen video capture tool for Windows. It records a zone, a whole screen, a window or a set of applications into an MP4 (H.264), an uncompressed AVI or a sequence of PNG pictures, with the sound of the PC and, if you want, your microphone. It also takes screenshots.
 
-Written in C++, it is small and light on the computer, with nothing else to install. It has no telemetry and sends nothing anywhere: everything stays on your PC. It goes straight to the point, with no complicated setup: four keys, and the compression is chosen for you.
+Written in C++, it is small and light on the computer, with nothing else to install. It has no telemetry and your recordings stay on your PC: it goes online only when you press "Check for updates" in the About box, to ask GitHub for the latest version. It goes straight to the point, with no complicated setup: four keys, and the compression is chosen for you.
 
 Part of the tools of [bsm3d.com](https://www.bsm3d.com).
 

@@ -22,7 +22,7 @@ using namespace Gdiplus;
 static const wchar_t* RIPPLE_CLASS = L"GrabberRipple";
 static const wchar_t* PICKER_CLASS = L"GrabberPicker";
 static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4, WM_APP_TRAY = WM_APP + 5,
-                  WM_APP_SHOT = WM_APP + 6;
+                  WM_APP_SHOT = WM_APP + 6, WM_APP_UPDATE = WM_APP + 7;
 
 // screenshots taken, written to PNG by another thread; the program waits for them before it ends (GDI+ must still be there)
 struct ShotPic {
@@ -363,12 +363,39 @@ static void draw_robot(Graphics& g, REAL x0, REAL y0, REAL sx, REAL sy) {
 
 struct AboutDlg : FormWindow {
     bool done = false;
-    LRESULT on_message(UINT m, WPARAM wp, LPARAM, bool& handled) override {
+    bool newer = false, asking = false;
+    LRESULT on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) override {
         handled = true;
         if (m == WM_CLOSE) done = true;
         else if (m == WM_KEYDOWN && (wp == VK_ESCAPE || wp == VK_RETURN)) done = true;
+        else if (m == WM_APP_UPDATE) got_tag(std::unique_ptr<string>((string*)lp));
         else handled = false;
         return 0;
+    }
+    // the button tells the answer: a newer version turns it into the way to the release page
+    void got_tag(std::unique_ptr<string> tag) {
+        Widget* b = form.get(10);
+        wstring t = W(*tag);
+        asking = false;
+        newer = !t.empty() && newer_version(t, APP_VERSION);
+        if (t.empty()) b->text = L"No answer, try again";
+        else if (newer) b->text = L"Get version " + (t[0] == L'v' ? t.substr(1) : t);
+        else b->text = L"Up to date";
+        b->enabled = true;
+        form.redraw(b);
+    }
+    // GitHub answers in up to a few seconds: the box stays alive meanwhile. A box closed before the answer makes the post fail.
+    void ask() {
+        Widget* b = form.get(10);
+        asking = true;
+        b->text = L"Checking...";
+        b->enabled = false;
+        form.redraw(b);
+        HWND h = form.hwnd;
+        std::thread([h] {
+            auto* tag = new string(latest_release_tag());
+            if (!PostMessageW(h, WM_APP_UPDATE, 0, (LPARAM)tag)) delete tag;
+        }).detach();
     }
 };
 
@@ -390,6 +417,8 @@ static void about_box(HWND owner) {
     link->r = {f.px(228), f.px(116), f.px(398), f.px(142)};
     lab(6, L"© 2026 Benoit Saint-Moulin", 150, true);
     lab(7, L"Uses ffmpeg. The licences are in the program folder.", 172, true);
+    Widget* check = f.add(K_BUTTON, 10, L"Check for updates");
+    check->r = {f.px(228), f.px(192), f.px(398), f.px(218)};
     Widget* ok = f.add(K_BUTTON, 8, L"OK");
     ok->r = {f.px(428), f.px(192), f.px(508), f.px(218)};
     f.add(K_CUSTOM, 9)->r = {f.px(12), f.px(24), f.px(212), f.px(174)};
@@ -400,6 +429,8 @@ static void about_box(HWND owner) {
     f.on_action = [&](Widget& w) {
         if (w.id == 5) ShellExecuteW(nullptr, L"open", APP_SITE, nullptr, nullptr, SW_SHOWNORMAL);
         else if (w.id == 8) d.done = true;
+        else if (w.id == 10 && d.newer) ShellExecuteW(nullptr, L"open", APP_RELEASES, nullptr, nullptr, SW_SHOWNORMAL);
+        else if (w.id == 10 && !d.asking) d.ask();
     };
     SetFocus(dlg);
     run_modal(owner, dlg, d.done);

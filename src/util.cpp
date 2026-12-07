@@ -5,6 +5,9 @@
 
 #include "grabber.h"
 
+#include <winhttp.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 
@@ -285,6 +288,56 @@ string json_dump(const JV& v, int indent) {
     string out;
     dump(out, v, indent, 0);
     return out;
+}
+
+// ------------------------------------------------------------------------------------------------ updates
+// The only time Grabber goes online: the About box asks GitHub for its latest release when its button is pressed.
+// The JSON has arrays, which JV does not read, so the tag is cut out of the text.
+string latest_release_tag() {
+    string body;
+    HINTERNET s = WinHttpOpen(APP_NAME, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return "";
+    WinHttpSetTimeouts(s, 5000, 5000, 5000, 5000);
+    HINTERNET c = WinHttpConnect(s, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", L"/repos/bsm3d/Grabber/releases/latest", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    DWORD code = 0, sz = sizeof code;
+    if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr)
+        && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX) && code == 200) {
+        char buf[8192];
+        DWORD n = 0;
+        while (body.size() < (1u << 20) && WinHttpReadData(r, buf, sizeof buf, &n) && n) body.append(buf, n);
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    size_t k = body.find("\"tag_name\"");
+    size_t a = k == string::npos ? k : body.find(':', k);
+    a = a == string::npos ? a : body.find('"', a);
+    size_t b = a == string::npos ? a : body.find('"', a + 1);
+    return b == string::npos ? "" : body.substr(a + 1, b - a - 1);
+}
+
+// "v1.10.0" gives 1, 10, 0: compared as numbers, 1.10 is newer than 1.9
+static vector<int> version_parts(const wstring& v) {
+    vector<int> p;
+    int n = -1;
+    for (wchar_t ch : v) {
+        if (ch >= L'0' && ch <= L'9') n = (n < 0 ? 0 : n) * 10 + (ch - L'0');
+        else if (n >= 0) {
+            p.push_back(n);
+            n = -1;
+        }
+    }
+    if (n >= 0) p.push_back(n);
+    return p;
+}
+
+bool newer_version(const wstring& tag, const wstring& mine) {
+    vector<int> a = version_parts(tag), b = version_parts(mine);
+    if (a.empty()) return false;
+    a.resize(std::max(a.size(), b.size()));
+    b.resize(a.size());
+    return a > b;
 }
 
 // ------------------------------------------------------------------------------------------------ settings

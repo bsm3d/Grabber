@@ -5,6 +5,7 @@
 
 // Command line, for tests (otherwise the program is a window):
 // Grabber.exe --shot file.png                 draws the window into a PNG and quits
+// Grabber.exe --check-update out.txt [x.y.z]  writes the latest release tag and whether it is newer, with no window
 #include "grabber.h"
 #include "ui.h"
 
@@ -249,6 +250,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         code = picker_test(args[1]);
     } else if (args.size() >= 3 && args[0] == L"--sync-test") {
         code = sync_test(vector<wstring>(args.begin() + 1, args.end()));
+    } else if (args.size() >= 2 && args[0] == L"--check-update") {        // out.txt [version]: what the About box would say, with no window
+        string tag = latest_release_tag();
+        wstring mine = args.size() >= 3 ? args[2] : APP_VERSION;
+        write_text_file(args[1], "tag=" + tag + "\nnewer=" + (newer_version(W(tag), mine) ? "yes" : "no") + "\n");
+        code = tag.empty() ? 1 : 0;
     } else if (args.size() >= 5 && args[0] == L"--apps-test") {
         code = apps_test(vector<wstring>(args.begin() + 1, args.end()));
     } else {

@@ -36,6 +36,7 @@ using std::wstring;
 #define APP_NAME L"Grabber"
 #define APP_VERSION L"1.4.0"
 #define APP_SITE L"https://www.bsm3d.com"
+#define APP_RELEASES L"https://github.com/bsm3d/Grabber/releases/latest"
 
 // ------------------------------------------------------------------------------------------------ small helpers (util.cpp)
 wstring W(const string& s);                                    // UTF-8 to UTF-16
@@ -47,6 +48,8 @@ wstring trim(const wstring& s);
 vector<wstring> split_lines(const string& utf8);               // lines of a UTF-8 text, as UTF-16
 bool write_text_file(const fs::path& p, const string& utf8);   // false: nothing written, the old file is left as it was
 bool read_text_file(const fs::path& p, string& out);
+string latest_release_tag();                                   // the tag of the latest release on GitHub ("v1.4.0"), empty when there is no answer
+bool newer_version(const wstring& tag, const wstring& mine);
 
 // a small JSON value: enough for the settings, the cards and the presets
 struct JV {
