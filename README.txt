@@ -33,7 +33,8 @@ Options
   use headphones.
 - Encoding: automatic, nothing to choose. Grabber uses the graphics card when it can (NVIDIA, Intel, AMD or the Windows
   encoder) and the processor otherwise. If the graphics card fails, the processor takes over by itself.
-- Show the clicks: a circle opens where the mouse is clicked (yellow for the left button, blue for the right one).
+- Show the clicks: a circle opens where the mouse is clicked (yellow for the main button, blue for the other one, also
+  with a left-handed mouse).
 - Intro and outro: a text or an image, 1 to 15 seconds, before and after the recording. The text is drawn over the image.
 
 Notes
@@ -44,3 +45,5 @@ Notes
   the video is saved: those kept pieces still contain them.
 - The sound of the PC is what goes to the default speakers or headphones. The microphone is the default one, or the one you pick.
 - Settings: %APPDATA%\BSM\Grabber\settings.ini (the saved intro and outro cards are in presets.json beside it).
+- No telemetry, and your recordings stay on your PC. Grabber goes online only when you press "Check for updates" in the
+  About box: it asks GitHub for the latest version, and offers to open its download page when there is a newer one.
