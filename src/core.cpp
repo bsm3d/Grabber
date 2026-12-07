@@ -563,7 +563,7 @@ void AudioTrack::run() {
     wf = nullptr;
     FILE* f = _wfopen(path.c_str(), L"wb");
     if (!f) return fail(L"cannot write the sound file");
-    for (int i = 0; i < WAV_HEAD; ++i) fputc(0, f);            // the header is written at the end, when the length is known
+    wav_header(f, 0, rate, oc);                                // rewritten every second with the length so far: a kept recording can be heard
     // the sound thread is served first by Windows (MMCSS): a busy processor does not make it late
     DWORD task_idx = 0;
     HANDLE task = AvSetMmThreadCharacteristicsW(L"Audio", &task_idx);
@@ -583,6 +583,7 @@ void AudioTrack::run() {
     int extra = 0;
     bool anchored = false;                                     // t0 is the date of the first packet
     long long tol = rate / 25;                                 // 40 ms: a packet that far from its place is put back there
+    double head_at = now();
     vector<short> buf;
     auto silence = [&](long long n) {
         vector<short> z((size_t)n * oc, 0);
@@ -658,6 +659,14 @@ void AudioTrack::run() {
         long long want = (long long)((now() - 0.2 - t0) * rate);
         if (want - (long long)frames_out > tol) silence(want - (long long)frames_out);
         if (stopping && (!got || ++extra >= 5)) break;          // what is still in the buffer is read; a source that keeps coming does not hold the stop
+        if (now() - head_at >= 1.0) {                          // the header follows the length: a crash leaves a WAV that plays
+            head_at = now();
+            long long pos = _ftelli64(f);
+            _fseeki64(f, 0, SEEK_SET);
+            wav_header(f, frames_out * oc * 2, rate, oc);
+            _fseeki64(f, pos, SEEK_SET);
+            fflush(f);
+        }
         Sleep(10);
     }
     long long upto = (long long)((now() - t0) * rate);         // the sound lasts to the stop, as the picture does
@@ -821,8 +830,7 @@ bool Recording::input_args(vector<wstring>& a) {
             return false;
         }
         bool was_min = is_minimized(hw);
-        if (was_min && !test_quiet()) ShowWindow(hw, SW_RESTORE);
-        if (!test_quiet()) SetForegroundWindow(hw);
+        bring_to_front(hw);                                    // restores it, and with the Alt press Windows lets it come to the front
         Sleep(was_min ? 1000 : 400);
         R4 r = window_rect(hw);
         int x2 = std::min(r.x + r.w, vx + vw), y2 = std::min(r.y + r.h, vy + vh);
@@ -1577,6 +1585,9 @@ vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<Au
         } else {
             add(cmd, video_args(enc, P.crf, P.preset, P.maxrate, P.buf, false));
             add(cmd, {"-pix_fmt", pix_fmt(enc)});
+            // the screen is turned to YUV with the BT.601 matrix, by ffmpeg as by NVENC: said in the file, as NVENC does, or a player
+            // takes BT.709 for HD and the colours drift (red 208,16,16 read back as 223,34,11)
+            add(cmd, {"-colorspace", "bt470bg", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv"});
         }
         if (has_audio) add(cmd, {"-c:a", "aac", "-b:a", P.abr});
         add(cmd, {"-movflags", "+faststart"});

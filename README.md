@@ -40,7 +40,7 @@ The four keys work from any program, so the tool can be hidden while you record.
 - **Pause**: F5 again, or the same button. What happens during a pause is not in the video.
 - **Icon beside the clock**: a dot shows the state, green when ready, red while recording, orange when paused (grey while starting or saving). A click on it brings the window back. Windows may first put it among the hidden icons: drag it next to the clock to keep it in sight.
 - **Webcam**: shown small in the corner of your choice, 10 pixels from the edges.
-- **Show the clicks**: a circle opens where the mouse is clicked (yellow for the left button, blue for the right one).
+- **Show the clicks**: a circle opens where the mouse is clicked (yellow for the main button, blue for the other one, also with a left-handed mouse).
 - **Intro and outro**: a text or an image, 1 to 15 seconds, before and after the recording.
 - **Encoding**: automatic. The graphics card is used when it can (NVIDIA, Intel, AMD or the Windows encoder), the processor otherwise, and it takes over by itself if the graphics card fails. With an NVIDIA card, the picture of a screen goes straight from the card to the encoder, so recording barely uses the processor, webcam included. When the picture keeps its size (a zone or a screen of 1920 x 1080 at most) and nothing is added to it (no pause, card or webcam), saving only copies the video: even a long recording is saved in a moment.
 

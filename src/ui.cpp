@@ -1965,11 +1965,13 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
             if (wp == 1) {
                 tick();
             } else if (wp == 2 && click_watch) {
+                // GetAsyncKeyState reads the physical buttons: with the buttons swapped (a left-handed mouse) the right one is the main one
+                bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
                 for (int i = 0; i < 2; ++i) {
                     bool down = (GetAsyncKeyState(i == 0 ? VK_LBUTTON : VK_RBUTTON) & 0x8000) != 0;
                     if (down && !prev_down[i] && !(rec && rec->paused())) {
                         POINT p = cursor_pos();
-                        spawn_ripple(p.x, p.y, i == 1);
+                        spawn_ripple(p.x, p.y, (i == 1) != swapped);           // yellow for the main button, blue for the other
                     }
                     prev_down[i] = down;
                 }
