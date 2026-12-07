@@ -21,7 +21,21 @@ using namespace Gdiplus;
 
 static const wchar_t* RIPPLE_CLASS = L"GrabberRipple";
 static const wchar_t* PICKER_CLASS = L"GrabberPicker";
-static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4, WM_APP_TRAY = WM_APP + 5;
+static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4, WM_APP_TRAY = WM_APP + 5,
+                  WM_APP_SHOT = WM_APP + 6;
+
+// screenshots taken, written to PNG by another thread; the program waits for them before it ends (GDI+ must still be there)
+struct ShotPic {
+    HBITMAP bm;
+    R4 r;
+    bool copied;
+};
+struct ShotJob {
+    vector<ShotPic> pics;
+    int saved = 0;
+    fs::path file;
+};
+static std::atomic<int> g_shots_pending{0};
 static const int KEY_VK[5] = {0, VK_F5, VK_F6, VK_F11, VK_F7};
 static const wchar_t* KEY_NAME[5] = {L"", L"F5", L"F6", L"F11", L"F7"};
 static const char* FORMATS[3] = {"mp4", "avi", "png"};
@@ -1018,6 +1032,7 @@ struct MainWindow : FormWindow {
     void start_recording();
     void record_or_pause();
     void screenshot();
+    void shot_saved(ShotJob* job);
     bool saved_folder();
     void tray_show();
     void tray_update();
@@ -1463,6 +1478,8 @@ static fs::path save_picture(HBITMAP bm, const wstring& folder) {
     localtime_s(&lt, &tt);
     char stamp[64];
     strftime(stamp, sizeof stamp, "Screenshot-%Y%m%d-%H%M%S", &lt);
+    static std::mutex mu;                                      // two screenshots saved at once must not take the same name
+    std::lock_guard<std::mutex> lk(mu);
     fs::path p = fs::path(folder) / (W(stamp) + L".png");
     int k = 2;
     while (fs::exists(p, ec) && k < 10000) p = fs::path(folder) / (W(stamp) + L"-" + std::to_wstring(k++) + L".png");
@@ -1496,23 +1513,11 @@ void MainWindow::screenshot() {
                 if (a.hwnd != front) subjects.push_back(a.hwnd);
         subjects.push_back(front);
     }
-    int taken = 0, saved_files = 0;
-    bool copied = false;
-    fs::path file;
-    R4 size;
+    auto job = std::make_unique<ShotJob>();
     auto take = [&](R4 r) {
         HBITMAP bm = grab_screen(r, w(ID_CURSOR)->checked);
         if (!bm) return;
-        ++taken;
-        size = r;
-        copied = bitmap_to_clipboard(form.hwnd, bm);
-        fs::path f = save_picture(bm, out_dir);                // pictures taken one after the other: each one is also a file
-        DeleteObject(bm);
-        trace(::F("screenshot %d %dx%d ", (int)copied, r.w, r.h) + U(f.wstring()));
-        if (!f.empty()) {
-            file = f;
-            ++saved_files;
-        }
+        job->pics.push_back({bm, r, bitmap_to_clipboard(form.hwnd, bm)});
     };
     if (subjects.empty()) take(t.r);
     for (HWND h : subjects) {
@@ -1524,10 +1529,34 @@ void MainWindow::screenshot() {
         }
         if (!is_minimized(h)) take(window_rect(h));
     }
-    if (!taken) {
+    if (job->pics.empty()) {
         set_status(L"No screenshot: there is nothing to take on the screen.");
         return;
     }
+    // the PNG files are written by another thread (about 0.1 s each in 4K): the window, the keys and the click circles never wait for them
+    ++g_shots_pending;
+    std::thread([hw = form.hwnd, dir = out_dir, job = job.release()] {
+        for (auto& p : job->pics) {
+            fs::path f = save_picture(p.bm, dir);              // pictures taken one after the other: each one is also a file
+            DeleteObject(p.bm);
+            trace(::F("screenshot %d %dx%d ", (int)p.copied, p.r.w, p.r.h) + U(f.wstring()));
+            if (!f.empty()) {
+                job->file = f;
+                ++job->saved;
+            }
+        }
+        if (!PostMessageW(hw, WM_APP_SHOT, 0, (LPARAM)job)) delete job;
+        --g_shots_pending;
+    }).detach();
+}
+
+// the screenshots are written: what they gave, in the status line
+void MainWindow::shot_saved(ShotJob* job) {
+    std::unique_ptr<ShotJob> own(job);
+    int saved_files = job->saved;
+    bool copied = job->pics.back().copied;
+    fs::path file = job->file;
+    R4 size = job->pics.back().r;
     wstring text;
     if (saved_files > 1) text = fmt_w("%d screenshots saved, the last one: ", saved_files) + file.filename().wstring() + (copied ? L", also in the clipboard" : L"");
     else if (saved_files) text = L"Screenshot saved: " + file.filename().wstring() + (copied ? L", and in the clipboard" : L"; the clipboard refused it");
@@ -1956,6 +1985,9 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
         case WM_APP_DONE:
             saved();
             return 0;
+        case WM_APP_SHOT:
+            shot_saved((ShotJob*)lp);
+            return 0;
         case WM_APP_ZONE:
             if (wp) {
                 int* v = (int*)lp;
@@ -2227,5 +2259,6 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    for (int i = 0; i < 500 && g_shots_pending > 0; ++i) Sleep(10);         // a screenshot still being written is finished first
     return (int)msg.wParam;
 }

@@ -84,9 +84,10 @@ public:
 struct Proc {
     HANDLE process = nullptr, in = nullptr, out = nullptr, err = nullptr;
 };
-bool spawn(const vector<wstring>& args, Proc& p, bool pipe_in, bool pipe_out, bool pipe_err);
+// prio: a priority class of CreateProcess (ABOVE_NORMAL_PRIORITY_CLASS...), 0 for the normal one
+bool spawn(const vector<wstring>& args, Proc& p, bool pipe_in, bool pipe_out, bool pipe_err, DWORD prio = 0);
 // runs a program to its end and returns its exit code (-1 on a timeout or when it cannot start); out and err are filled
-int run_capture(const vector<wstring>& args, string& out, string& err, DWORD timeout_ms = 600000);
+int run_capture(const vector<wstring>& args, string& out, string& err, DWORD timeout_ms = 600000, DWORD prio = 0);
 
 // ------------------------------------------------------------------------------------------------ the engine (core.cpp)
 struct Profile {
@@ -208,7 +209,8 @@ public:
     int w = 0, h = 0, out_w = 0, out_h = 0;
     string live_encoder = "cpu";
     string live_source = "gdigrab";                            // "ddagrab" (desktop duplication) or "gdigrab"
-    string final_encoder = "cpu";
+    string final_encoder = "cpu";                              // "copy" when the live video was already the final one
+    string dating;                                             // tests: how the first picture was dated, and the two ways compared
     fs::path dir;
     std::unique_ptr<AudioTrack> audio, mic;
     std::pair<wstring, double> intro, outro;                   // path of a picture, seconds (empty path: none)
@@ -225,20 +227,24 @@ private:
     void follow();
     vector<Seg> segments() const;
     string app_parts(int fps, const vector<Seg>& segs) const;
-    const char* graph_pix() const { return lossless() ? "bgr24" : "yuv420p"; }
+    const char* graph_pix() const { return format == "png" ? "rgb24" : lossless() ? "bgr24" : "yuv420p"; }        // what each output takes
     vector<wstring> final_cmd(const vector<wstring>& vin, const vector<AudioTrack*>& tracks, const fs::path& out, const string& enc,
-                              const vector<Seg>& segs) const;
+                              const vector<Seg>& segs, bool& copied) const;
 
     wstring ffmpeg_, webcam_;
     fs::path out_dir_, video_;                                 // video_: the pattern of the pieces, video_000.mkv, video_001.mkv...
     vector<fs::path> video_parts() const;
     double paused_total(double upto) const;
     string cut_filter() const;
+    vector<std::pair<double, double>> kept_spans() const;
     void audio_cuts(vector<string>& parts) const;
+    void video_cuts(vector<string>& parts, const string& src) const;
     vector<std::pair<double, double>> pauses_, cuts_;          // start and end of each pause: on the clock, then in seconds of the video
     double pause_at_ = -1, video_len_ = 0;
     double length_ = 0;
     double t_cap0_ = -1;                                      // when the first picture was captured, found when stopping (see stop_and_save)
+    double start_wall_ = -1, wall_off_ = 0;                    // the wall clock of the first picture (ffmpeg says it), and wall clock minus now()
+    bool final_ready_ = false;                                 // the live video has the final size and quality: saving copies it
     wstring kept_;
     string quality_, corner_;
     bool cursor_;

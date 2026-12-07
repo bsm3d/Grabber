@@ -10,6 +10,7 @@
 #include "grabber.h"
 
 #include <audioclient.h>
+#include <avrt.h>
 #include <dwmapi.h>
 #include <dxgi.h>
 #include <propsys.h>
@@ -563,15 +564,31 @@ void AudioTrack::run() {
     FILE* f = _wfopen(path.c_str(), L"wb");
     if (!f) return fail(L"cannot write the sound file");
     for (int i = 0; i < WAV_HEAD; ++i) fputc(0, f);            // the header is written at the end, when the length is known
+    // the sound thread is served first by Windows (MMCSS): a busy processor does not make it late
+    DWORD task_idx = 0;
+    HANDLE task = AvSetMmThreadCharacteristicsW(L"Audio", &task_idx);
+    // WASAPI dates each packet on the performance counter, in 100 ns: qoff turns that into now()
+    LARGE_INTEGER qf, qc;
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&qc);
+    double qoff = now() - (double)qc.QuadPart / (double)qf.QuadPart;
     if (FAILED(cl->Start())) {
         fclose(f);
+        if (task) AvRevertMmThreadCharacteristics(task);
         return fail(L"the sound device did not start");
     }
     t0 = now();
     state_ = 1;
     unsigned long long frames_out = 0;                         // frames written
     int extra = 0;
+    bool anchored = false;                                     // t0 is the date of the first packet
+    long long tol = rate / 25;                                 // 40 ms: a packet that far from its place is put back there
     vector<short> buf;
+    auto silence = [&](long long n) {
+        vector<short> z((size_t)n * oc, 0);
+        fwrite(z.data(), sizeof(short), z.size(), f);
+        frames_out += (unsigned long long)n;
+    };
     auto sample = [&](const BYTE* p) -> float {
         if (is_float) return *(const float*)p;
         if (bytes == 2) return *(const short*)p / 32768.f;
@@ -593,11 +610,22 @@ void AudioTrack::run() {
             BYTE* data = nullptr;
             UINT32 fr = 0;
             DWORD flags = 0;
-            if (FAILED(cap->GetBuffer(&data, &fr, &flags, nullptr, nullptr))) break;
+            UINT64 dpos = 0, qpos = 0;
+            if (FAILED(cap->GetBuffer(&data, &fr, &flags, &dpos, &qpos))) break;
             got = true;
-            buf.assign((size_t)fr * oc, 0);
+            // each packet goes where its date says: a late device or a gap does not shift the rest of the sound
+            UINT32 skip = 0;
+            if (qpos && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)) {
+                double at = (double)qpos * 1e-7 + qoff;
+                if (!anchored && frames_out == 0) t0 = at;
+                long long d = std::llround((at - t0) * rate) - (long long)frames_out;
+                if (d > tol) silence(d);                        // a gap: nothing was played, or the device dropped some
+                else if (d < -tol) skip = (UINT32)std::min<long long>(fr, -d);        // already covered by silence: its start is dropped
+            }
+            anchored = true;
+            buf.assign((size_t)(fr - skip) * oc, 0);
             if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
-                for (UINT32 i = 0; i < fr; ++i) {
+                for (UINT32 i = skip; i < fr; ++i) {
                     const BYTE* fp = data + (size_t)i * channels * bytes;
                     float l = sample(fp), r = oc == 2 ? sample(fp + bytes) : l, norm = 1.f;
                     if (channels >= 4) {                       // front pair, then (5.1, 7.1) centre and low frequency, back pair, side pair
@@ -613,27 +641,28 @@ void AudioTrack::run() {
                             norm = channels >= 8 ? 3.1f : 2.4f;
                         }
                     }
-                    buf[(size_t)i * oc] = to16(l / norm);
-                    if (oc == 2) buf[(size_t)i * oc + 1] = to16(r / norm);
+                    size_t o = (size_t)(i - skip) * oc;
+                    buf[o] = to16(l / norm);
+                    if (oc == 2) buf[o + 1] = to16(r / norm);
                 }
             }
             int pk = peak;
             for (short s : buf) pk = std::max(pk, (int)std::abs((int)s));
             peak = pk;
             fwrite(buf.data(), sizeof(short), buf.size(), f);
-            frames_out += fr;
+            frames_out += fr - skip;
             cap->ReleaseBuffer(fr);
         }
         if (FAILED(hr)) lost = true;                           // unplugged or changed: silence from here, and the window says so
-        long long want = (long long)((now() - t0) * rate);
-        if (want - (long long)frames_out > rate / 20) {        // more than 50 ms behind: nothing was playing, write silence
-            vector<short> z((size_t)(want - frames_out) * oc, 0);
-            fwrite(z.data(), sizeof(short), z.size(), f);
-            frames_out = (unsigned long long)want;
-        }
+        // nothing comes while nothing plays: silence is written, 200 ms behind the clock so that a late packet still finds its place
+        long long want = (long long)((now() - 0.2 - t0) * rate);
+        if (want - (long long)frames_out > tol) silence(want - (long long)frames_out);
         if (stopping && (!got || ++extra >= 5)) break;          // what is still in the buffer is read; a source that keeps coming does not hold the stop
         Sleep(10);
     }
+    long long upto = (long long)((now() - t0) * rate);         // the sound lasts to the stop, as the picture does
+    if (upto > (long long)frames_out) silence(upto - (long long)frames_out);
+    if (task) AvRevertMmThreadCharacteristics(task);
     cl->Stop();
     fseek(f, 0, SEEK_SET);
     wav_header(f, frames_out * oc * 2, rate, oc);
@@ -720,6 +749,31 @@ static double media_duration(const wstring& ffmpeg, const fs::path& file) {
     run_capture({ffmpeg, L"-hide_banner", L"-nostdin", L"-i", file.wstring(), L"-map", L"0:v:0", L"-c", L"copy", L"-f", L"null", L"-"}, so, se, 120000);
     i = se.rfind("time=");
     return i == string::npos ? 0 : clock_at(se, i + 5);
+}
+
+// the lengths of all the pieces, read by one ffmpeg (it states one "Duration" per input, in order); a piece it cannot tell is read alone
+static vector<double> media_durations(const wstring& ffmpeg, const vector<fs::path>& files) {
+    vector<double> d(files.size(), 0);
+    if (files.size() > 1) {
+        vector<wstring> cmd = {ffmpeg, L"-hide_banner"};
+        for (auto& f : files) {
+            cmd.push_back(L"-i");
+            cmd.push_back(f.wstring());
+        }
+        string so, se;
+        run_capture(cmd, so, se, 60000);
+        size_t at = 0;
+        for (size_t k = 0; k < files.size(); ++k) {
+            size_t in = se.find(F("Input #%d,", (int)k), at);
+            if (in == string::npos) break;
+            size_t i = se.find("Duration: ", in), next = se.find(F("Input #%d,", (int)k + 1), in);
+            if (i != string::npos && (next == string::npos || i < next)) d[k] = clock_at(se, i + 10);
+            at = in + 1;
+        }
+    }
+    for (size_t k = 0; k < files.size(); ++k)
+        if (d[k] <= 0) d[k] = media_duration(ffmpeg, files[k]);
+    return d;
 }
 
 double Recording::elapsed() const {
@@ -874,12 +928,23 @@ void Recording::errors(HANDLE h) {
     char buf[4096];
     DWORD n;
     while (ReadFile(h, buf, sizeof buf, &n, nullptr) && n > 0) all.append(buf, n);
-    auto lines = split_lines(all);
-    for (size_t i = lines.size(); i-- > 0;)
-        if (!trim(lines[i]).empty()) {
-            set_error(trim(lines[i]));
-            return;
+    // the first input states when its first picture was taken ("Duration: N/A, start: <wall clock seconds>"); the last error line is the error
+    size_t d = all.find("Duration:");
+    if (d != string::npos) {
+        size_t s = all.find("start: ", d), e = all.find('\n', d);
+        if (s != string::npos && s < e) start_wall_ = atof(all.c_str() + s + 7);
+    }
+    wstring last;
+    for (auto& l : split_lines(all)) {
+        for (const wchar_t* tag : {L"[error] ", L"[fatal] ", L"[panic] "}) {
+            size_t i = l.find(tag);
+            if (i != wstring::npos) {
+                wstring m = trim(l.substr(i + wcslen(tag)));
+                if (!m.empty()) last = m;
+            }
         }
+    }
+    if (!last.empty()) set_error(last);
 }
 
 static void close_proc(Proc& p, std::thread& a, std::thread& b, bool kill) {
@@ -937,29 +1002,36 @@ bool Recording::start() {
     fit_size(src.w ? src.w : w, src.h ? src.h : h, box_w, box_h, out_w, out_h);
     string pf = lossless() ? "bgr0" : "yuv420p";
     bool wide = w > 4096 || h > 4096;
-    // the command of one way to record: from ddagrab or gdigrab, with one encoder
-    auto command = [&](bool from_dda, const string& key) {
+    // the command of one way to record: from ddagrab or gdigrab, with one encoder. ready: the video is already the final one
+    // (final size and quality, nothing to put on it), saving only copies it
+    auto command = [&](bool from_dda, const string& key, bool& ready) {
         // NVENC takes the pictures where ddagrab leaves them, on the graphics card; anything else brings them back first
-        bool on_card = from_dda && key == "nvenc" && !has_cam();
+        bool on_card = from_dda && key == "nvenc";
+        // a picture shrunk on the card (scale_d3d11) is softer than lanczos and fringes the text in colour: only a capture that keeps its size is ready
+        ready = on_card && !lossless() && target.kind != Target::APPS && !has_cam() && out_w == w && out_h == h && fps == P.fps;
         string crop = "crop=trunc(iw/2)*2:trunc(ih/2)*2,format=" + pf;
         if (from_dda) crop = "hwdownload,format=bgra," + crop;
         if (test) crop = "settb=1/1000,setpts=(RTCTIME-RTCSTART)/(TB*1000000)," + crop;            // tests: a slow reading shortens nothing
         vector<wstring> cmd = {ffmpeg_};
-        add(cmd, {"-hide_banner", "-loglevel", "error", "-y"});
+        // level+info: the errors are told apart by their tag, and the input states the wall clock of its first picture (see errors)
+        add(cmd, {"-hide_banner", "-loglevel", "level+info", "-y"});
         if (!test) add(cmd, {"-use_wallclock_as_timestamps", "1"});        // tests: with -re, wall clock stamps can stall ffmpeg for good
         add(cmd, from_dda ? dda : inp);
-        if (has_cam() && target.kind == Target::APPS) {        // the camera is kept apart: it is put on the cut-out picture when saving
+        // the camera is kept apart and put in its corner when saving: on the screen picture it would bring that picture back
+        // from the graphics card (21 % of a core measured, against none)
+        if (has_cam()) {
             add(cmd, cam_input());
-            add(cmd, {"-filter_complex", "[0:v]" + crop + "[bg];[1:v]format=" + pf + "[cam]", "-map", "[bg]", "-map", "[cam]"});
-        } else if (has_cam()) {                                // the camera: small, in its corner, 10 pixels from the edges of the picture
-            int cw = std::max(2, std::min(480, std::min(std::max(160, w / 5), w / 2))) / 2 * 2;
-            add(cmd, cam_input());
-            add(cmd, {"-filter_complex", F("[0:v]%s[bg];[1:v]scale=%d:-2,format=%s[cam];[bg][cam]overlay=%s%s[v]", crop.c_str(), cw, pf.c_str(),
-                                           corner_position(corner_).c_str(), lossless() ? ":format=rgb" : ""), "-map", "[v]"});
+            if (on_card) add(cmd, {"-filter_complex", "[1:v]format=" + pf + "[cam]", "-map", "0:v", "-map", "[cam]"});
+            else add(cmd, {"-filter_complex", "[0:v]" + crop + "[bg];[1:v]format=" + pf + "[cam]", "-map", "[bg]", "-map", "[cam]"});
         } else if (!on_card) {
             add(cmd, {"-vf", crop});
         }
-        add(cmd, video_args(key, 20, "veryfast", nullptr, nullptr, true, wide));
+        if (ready) {                                           // the quality of the chosen compression, at a steady rate as the final encode makes it
+            add(cmd, video_args(key, P.crf, P.preset, P.maxrate, P.buf, true));
+            add(cmd, {"-fps_mode", "cfr", "-r", std::to_string(fps)});
+        } else {
+            add(cmd, video_args(key, 20, "veryfast", nullptr, nullptr, true, wide));
+        }
         if (!on_card) add(cmd, {"-pix_fmt", pix_fmt(key)});
         return cmd;
     };
@@ -984,7 +1056,8 @@ bool Recording::start() {
         t_video_ = -1;
         live_encoder = key;
         live_source = way.dda ? "ddagrab" : "gdigrab";
-        vector<wstring> cmd = command(way.dda, key);
+        start_wall_ = -1;
+        vector<wstring> cmd = command(way.dda, key, final_ready_);
         add(cmd, {"-progress", "pipe:1", "-stats_period", "0.05", "-nostats"});
         // pieces of two minutes in the temporary folder: a long recording is never one huge file, and they are put together when saving
         wchar_t sg[16];                                        // tests: GRABBER_SEGMENT seconds
@@ -992,7 +1065,15 @@ bool Recording::start() {
         add(cmd, {"-f", "segment", "-segment_time", seg_time, "-segment_format", "matroska", "-reset_timestamps", "1"});
         add(cmd, {"-segment_format_options", "flush_packets=1:cluster_time_limit=1000"});    // on the disk every second: a killed ffmpeg loses one
         cmd.push_back(video_.wstring());
-        if (!spawn(cmd, proc_, true, true, true)) {
+        {                                                      // ffmpeg dates the pictures on the wall clock: its distance to now()
+            FILETIME ft;
+            GetSystemTimePreciseAsFileTime(&ft);
+            double n = now();
+            ULARGE_INTEGER u{{ft.dwLowDateTime, ft.dwHighDateTime}};
+            wall_off_ = (double)(u.QuadPart - 116444736000000000ull) * 1e-7 - n;
+        }
+        // above the normal priority: a busy processor does not make the capture drop pictures
+        if (!spawn(cmd, proc_, true, true, true, ABOVE_NORMAL_PRIORITY_CLASS)) {
             set_error(L"ffmpeg could not start");
             continue;
         }
@@ -1185,16 +1266,17 @@ wstring Recording::stop_and_save() {
         fs::remove_all(dir, ec);
         return L"";
     }
-    // The first picture was captured earlier than ffmpeg says (its progress comes with the delay of the encoder: up to two seconds). The video
-    // ends when the recording was stopped, so it began its own length before: that is the clock of the windows log and of the sound.
+    // When was the first picture captured? Its progress comes with the delay of the encoder (up to two seconds). ffmpeg states the wall clock
+    // of the first picture it read: that is the clock of the windows log and of the sound. Otherwise (tests) the video ended about when it was
+    // stopped and began its own length before; ffmpeg reads the stop key every 0.1 s or so, so that guess is a little early
     double vlen = 0;
-    for (auto& p : parts) vlen += media_duration(ffmpeg_, p);
-    if (vlen > 0) {
-        t_cap0_ = t_stop - vlen;
-        length_ = vlen;
-    } else if (t_video_ >= 0) {
-        t_cap0_ = t_video_;
-    }
+    for (double d : media_durations(ffmpeg_, parts)) vlen += d;
+    double by_end = vlen > 0 ? t_stop - vlen : -1, by_wall = start_wall_ > 1e9 ? start_wall_ - wall_off_ : -1;
+    if (by_wall > 0 && (by_end < 0 || std::abs(by_wall - by_end) < 1.0)) t_cap0_ = by_wall;
+    else if (by_end > 0) t_cap0_ = by_end;
+    else if (t_video_ >= 0) t_cap0_ = t_video_;
+    if (vlen > 0) length_ = vlen;
+    dating = F("%s, wall clock minus end guess %+.3f s", t_cap0_ == by_wall ? "wall clock" : "end guess", by_wall > 0 && by_end > 0 ? by_wall - by_end : 0.0);
     cuts_.clear();
     double t0 = t_cap0_ >= 0 ? t_cap0_ : (double)t_video_;
     double cut = 0;
@@ -1277,8 +1359,11 @@ wstring Recording::stop_and_save() {
         vector<string> keys = {first};
         if (!lossless() && first != "cpu") keys.push_back("cpu");          // the graphics card fails here: the processor does it
         for (auto& key : keys) {
-            final_encoder = key;
-            rc = run_capture(final_cmd(vin, tracks, out, key, segs), so, se, INFINITE);
+            bool copied = false;
+            auto cmd = final_cmd(vin, tracks, out, key, segs, copied);
+            final_encoder = copied ? "copy" : key;
+            // below the normal priority: a long encode on the processor leaves the PC usable
+            rc = run_capture(cmd, so, se, INFINITE, BELOW_NORMAL_PRIORITY_CLASS);
             if (rc == 0 && written()) break;
             if (format != "png") fs::remove(out, ec);
         }
@@ -1308,14 +1393,43 @@ wstring Recording::stop_and_save() {
 }
 
 // the sound outside the pauses, put end to end ([a0] to [am]); trimmed piece by piece: aselect of ffmpeg 8.0 drops nothing
-void Recording::audio_cuts(vector<string>& parts) const {
-    vector<std::pair<double, double>> keep;                    // end < 0: to the end
+// the parts of the video outside the pauses, in seconds of the video (end < 0: to the end)
+vector<std::pair<double, double>> Recording::kept_spans() const {
+    vector<std::pair<double, double>> keep;
     double pos = 0;
     for (auto& c : cuts_) {
         if (c.first - pos > 0.01) keep.push_back({pos, c.first});
         pos = c.second;
     }
     if (video_len_ <= 0 || video_len_ - pos > 0.05) keep.push_back({pos, -1});
+    return keep;
+}
+
+// ------------------------------------------------------------------------------------------------
+// the picture outside the pauses, put end to end (src to [vk]): the same pieces as the sound, so both stay together
+void Recording::video_cuts(vector<string>& parts, const string& src) const {
+    auto keep = kept_spans();
+    int n = (int)keep.size();
+    string head = src + "setpts=PTS-STARTPTS", cat;
+    if (n > 1) {
+        head += F(",split=%d", n);
+        for (int i = 0; i < n; ++i) head += F("[k%d]", i);
+        parts.push_back(head);
+    }
+    for (int i = 0; i < n; ++i) {
+        string cut = F("trim=start=%.3f", keep[i].first);
+        if (keep[i].second >= 0) cut += F(":end=%.3f", keep[i].second);
+        cut += ",setpts=PTS-STARTPTS";
+        if (n > 1) parts.push_back(F("[k%d]", i) + cut + F("[w%d]", i));
+        else parts.push_back(head + "," + cut + "[vk]");
+        cat += F("[w%d]", i);
+    }
+    if (n > 1) parts.push_back(cat + F("concat=n=%d:v=1:a=0[vk]", n));
+}
+
+// ------------------------------------------------------------------------------------------------
+void Recording::audio_cuts(vector<string>& parts) const {
+    auto keep = kept_spans();
     int n = (int)keep.size();
     string head = "[a0]aresample=48000:first_pts=0,aformat=channel_layouts=stereo", cat;
     if (n > 1) {
@@ -1337,7 +1451,7 @@ void Recording::audio_cuts(vector<string>& parts) const {
 // the last encode: size and quality of the chosen compression, the intro and the outro put around the recording
 // vin: the video input (one piece, or the list of the pieces); tracks: the sounds, each one put on the clock of the first picture
 vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<AudioTrack*>& tracks, const fs::path& out, const string& enc,
-                                     const vector<Seg>& segs) const {
+                                     const vector<Seg>& segs, bool& copied) const {
     const Profile& P = profile(quality_);
     int f = std::min(fps, P.fps);
     int ow = out_w, oh = out_h;
@@ -1348,24 +1462,36 @@ vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<Au
     add(cmd, {"-hide_banner", "-loglevel", "error", "-y"});
     add(cmd, vin);
     double t0 = t_cap0_ >= 0 ? t_cap0_ : (double)t_video_;
+    vector<string> pre;                                        // per sound: the silence put before it when it began after the first picture
     for (AudioTrack* a : tracks) {
         double lead = t0 - a->t0;                              // > 0: the sound began before the first picture: skip that start
         if (lead > 0) add(cmd, {"-ss", F("%.3f", lead)});
-        else add(cmd, {"-itsoffset", F("%.3f", -lead)});
+        // began after it: delayed in the graph (an -itsoffset would be undone by the asetpts=PTS-STARTPTS that follows)
+        pre.push_back(lead < -0.0005 ? F("adelay=delays=%d:all=1,", (int)std::lround(-lead * 1000)) : "");
         cmd.push_back(L"-i");
         cmd.push_back(a->path.wstring());
     }
     // the sound no longer than the picture, as the joining pass left it
     string upto = video_len_ > 0 ? F("atrim=end=%.3f", video_len_) : "anull";
-    string mix = tracks.size() == 2 ? "[1:a]aresample=48000,aformat=channel_layouts=stereo[s];[2:a]aresample=48000,aformat=channel_layouts=stereo[m];"
-                                      "[s][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95," + upto + "[a0]"
-                                    : "[1:a]" + upto + "[a0]";
+    string mix = tracks.size() == 2 ? "[1:a]" + pre[0] + "aresample=48000,aformat=channel_layouts=stereo[s];[2:a]" + pre[1] +
+                                          "aresample=48000,aformat=channel_layouts=stereo[m];[s][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95," +
+                                          upto + "[a0]"
+                                    : has_audio ? "[1:a]" + pre[0] + upto + "[a0]" : "";
     std::error_code ec;
     bool intro_on = !intro.first.empty() && fs::is_regular_file(intro.first, ec) && intro.second > 0;
     bool outro_on = !outro.first.empty() && fs::is_regular_file(outro.first, ec) && outro.second > 0;
-    if (!intro_on && !outro_on && segs.empty() && cuts_.empty() && tracks.size() <= 1) {
+    copied = final_ready_ && format == "mp4" && !intro_on && !outro_on && segs.empty() && cuts_.empty() && !has_cam();
+    if (copied) {                                              // the live video is already the final one: it is copied, only the sound is encoded
+        vmap = args_of({"-map", "0:v:0"});
+        if (tracks.size() == 2) {
+            add(cmd, {"-filter_complex", mix});
+            amap = args_of({"-map", "[a0]", "-shortest"});
+        } else if (has_audio) {
+            amap = args_of({"-map", "1:a", "-af", pre[0] + upto, "-shortest"});
+        }
+    } else if (!intro_on && !outro_on && segs.empty() && cuts_.empty() && tracks.size() <= 1 && !has_cam()) {
         vmap = args_of({"-vf", vmain, "-map", "0:v"});
-        amap = args_of({"-map", "1:a", "-af", upto, "-shortest"});
+        if (has_audio) amap = args_of({"-map", "1:a", "-af", pre[0] + upto, "-shortest"});
     } else {
         vector<string> parts, sg;
         if (has_audio) parts.push_back(mix);
@@ -1384,10 +1510,24 @@ vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<Au
             ++k;
         };
         if (intro_on) card(intro, "i");
-        if (!segs.empty()) parts.push_back(app_parts(f, segs));
-        else parts.push_back("[0:v]" + vmain + ",setpts=PTS-STARTPTS[vm]");
-        if (!cuts_.empty()) parts.push_back("[vm]select=" + cut_filter() + F(",setpts=N/(%d*TB)[vc]", f));       // not through F whole: many pauses
-        sg.push_back(cuts_.empty() ? "[vm]" : "[vc]");
+        if (!segs.empty()) {
+            parts.push_back(app_parts(f, segs));
+            if (!cuts_.empty()) parts.push_back("[vm]select=" + cut_filter() + F(",setpts=N/(%d*TB)[vc]", f));   // not through F whole: many pauses
+        } else {
+            string src = "[0:v:0]";
+            if (has_cam()) {                                   // the camera: small, in its corner, 10 pixels from the edges of the picture
+                int cw = std::max(2, std::min(480, std::min(std::max(160, w / 5), w / 2))) / 2 * 2;
+                parts.push_back(F("[0:v:1]scale=%d:-2,format=%s[cam];[0:v:0][cam]overlay=%s:eof_action=repeat%s[ov]", cw, graph_pix(),
+                                  corner_position(corner_).c_str(), lossless() ? ":format=rgb" : ""));
+                src = "[ov]";
+            }
+            if (!cuts_.empty()) {                              // the pauses go first: what is cut out is neither scaled nor encoded
+                video_cuts(parts, src);
+                src = "[vk]";
+            }
+            parts.push_back(src + vmain + ",setpts=PTS-STARTPTS[vm]");
+        }
+        sg.push_back(cuts_.empty() || segs.empty() ? "[vm]" : "[vc]");
         if (has_audio) {
             if (cuts_.empty()) parts.push_back("[a0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[am]");
             else audio_cuts(parts);
@@ -1428,8 +1568,12 @@ vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<Au
         add(cmd, {"-c:v", "rawvideo", "-pix_fmt", "bgr24"});
         if (has_audio) add(cmd, {"-c:a", "pcm_s16le"});
     } else {
-        add(cmd, video_args(enc, P.crf, P.preset, P.maxrate, P.buf, false));
-        add(cmd, {"-pix_fmt", pix_fmt(enc)});
+        if (copied) {
+            add(cmd, {"-c:v", "copy"});
+        } else {
+            add(cmd, video_args(enc, P.crf, P.preset, P.maxrate, P.buf, false));
+            add(cmd, {"-pix_fmt", pix_fmt(enc)});
+        }
         if (has_audio) add(cmd, {"-c:a", "aac", "-b:a", P.abr});
         add(cmd, {"-movflags", "+faststart"});
     }

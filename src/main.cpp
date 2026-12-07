@@ -70,7 +70,7 @@ static int rec_test(const vector<wstring>& a) {
         progress(out, "stopping");
         wstring path = rec.stop_and_save();
         progress(out, "stopped");
-        log += "saved: " + U(path) + "\nerror: " + U(rec.get_error()) + "\nfinal encoder " + rec.final_encoder + "\n";
+        log += "saved: " + U(path) + "\nerror: " + U(rec.get_error()) + "\nfinal encoder " + rec.final_encoder + "\ndating: " + rec.dating + "\n";
         if (rec.audio) log += F("audio ok %d peak %d err %s\n", rec.audio->ok, rec.audio->peak.load(), U(rec.audio->error).c_str());
         if (rec.mic) log += F("mic ok %d err %s\n", rec.mic->ok, U(rec.mic->error).c_str());
     }

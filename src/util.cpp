@@ -354,7 +354,7 @@ int Ini::get_int(const string& k, int def) const {
 }
 
 // ------------------------------------------------------------------------------------------------ processes
-bool spawn(const vector<wstring>& args, Proc& p, bool pipe_in, bool pipe_out, bool pipe_err) {
+bool spawn(const vector<wstring>& args, Proc& p, bool pipe_in, bool pipe_out, bool pipe_err, DWORD prio) {
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE in_r = nullptr, in_w = nullptr, out_r = nullptr, out_w = nullptr, err_r = nullptr, err_w = nullptr;
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
@@ -395,7 +395,7 @@ bool spawn(const vector<wstring>& args, Proc& p, bool pipe_in, bool pipe_out, bo
     sx.StartupInfo = si;
     sx.StartupInfo.cb = sizeof sx;
     sx.lpAttributeList = al;
-    BOOL created = ok && al_ok && CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+    BOOL created = ok && al_ok && CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | prio, nullptr,
                                                  nullptr, &sx.StartupInfo, &pi);
     if (al_ok) DeleteProcThreadAttributeList(al);
     for (HANDLE h : {in_r, out_w, err_w, nul})
@@ -419,11 +419,11 @@ static void drain(HANDLE h, string& into) {
     while (ReadFile(h, buf, sizeof buf, &n, nullptr) && n > 0) into.append(buf, n);
 }
 
-int run_capture(const vector<wstring>& args, string& out, string& err, DWORD timeout_ms) {
+int run_capture(const vector<wstring>& args, string& out, string& err, DWORD timeout_ms, DWORD prio) {
     out.clear();
     err.clear();
     Proc p;
-    if (!spawn(args, p, false, true, true)) return -1;
+    if (!spawn(args, p, false, true, true, prio)) return -1;
     std::thread t1(drain, p.out, std::ref(out)), t2(drain, p.err, std::ref(err));
     int code = -1;
     if (WaitForSingleObject(p.process, timeout_ms) == WAIT_OBJECT_0) {
