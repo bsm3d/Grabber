@@ -42,7 +42,7 @@ The four keys work from any program, so the tool can be hidden while you record.
 - **Webcam**: shown small in the corner of your choice, 10 pixels from the edges.
 - **Show the clicks**: a circle opens where the mouse is clicked (yellow for the left button, blue for the right one).
 - **Intro and outro**: a text or an image, 1 to 15 seconds, before and after the recording.
-- **Encoding**: automatic. The graphics card is used when it can (NVIDIA, Intel, AMD or the Windows encoder), the processor otherwise, and it takes over by itself if the graphics card fails.
+- **Encoding**: automatic. The graphics card is used when it can (NVIDIA, Intel, AMD or the Windows encoder), the processor otherwise, and it takes over by itself if the graphics card fails. With an NVIDIA card, the picture of a screen goes straight from the card to the encoder, so recording barely uses the processor.
 
 If the saving fails, or Grabber or Windows stops during a recording, the pieces are kept in a `grabber_kept_*` folder of the Windows temporary folder.
 The capture goes on during a pause and the paused parts are cut out when the video is saved: those kept pieces still contain them.
