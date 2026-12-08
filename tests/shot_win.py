@@ -1,6 +1,6 @@
 # Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.4.0
+# Version du fichier : 1.5.0
 # Fonction du fichier : Quiet test driver that takes screenshots through the hidden program: zone, screen, window and applications.
 
 # shot_win.py Grabber.exe workdir : the screens are a picture file (GRABBER_TEST_SCREEN), the windows are never shown, the clipboard is not

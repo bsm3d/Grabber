@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.4.0
+// Version du fichier : 1.5.0
 // Fonction du fichier : Shared declarations of Grabber: the JSON value, INI settings, process runner, compression profiles and capture types.
 
 #pragma once
@@ -34,7 +34,7 @@ using std::vector;
 using std::wstring;
 
 #define APP_NAME L"Grabber"
-#define APP_VERSION L"1.4.0"
+#define APP_VERSION L"1.5.0"
 #define APP_SITE L"https://www.bsm3d.com"
 #define APP_RELEASES L"https://github.com/bsm3d/Grabber/releases/latest"
 
@@ -93,18 +93,24 @@ bool spawn(const vector<wstring>& args, Proc& p, bool pipe_in, bool pipe_out, bo
 int run_capture(const vector<wstring>& args, string& out, string& err, DWORD timeout_ms = 600000, DWORD prio = 0);
 
 // ------------------------------------------------------------------------------------------------ the engine (core.cpp)
+// how the final MP4 is compressed: one of the three profiles, or the settings of Advanced...
+struct Comp {
+    int box_w = 1920, box_h = 1080;                            // the picture is shrunk to fit in it (never enlarged); 0: the size of the capture
+    int crf = 23;                                              // 0 best .. 51 smallest; the graphics cards take it as their constant quality
+    string preset = "fast";                                    // x264 speed, from ultrafast to veryslow
+    string nv = "p5";                                          // NVENC speed, p1 to p7
+    int abr = 128;                                             // the sound, kb/s
+    int maxrate = 0;                                           // kb/s at 30 pictures a second (more pictures, more room), 0: no cap
+    bool cpu = false;                                          // the processor makes the final MP4 (x264), even with a graphics card
+};
 struct Profile {
     const char* key;
     const wchar_t* label;
-    int box_w, box_h, crf;
-    const char* preset;
-    int fps;
-    const char* abr;
-    const char* maxrate;                                       // nullptr: none
-    const char* buf;
+    Comp c;
 };
 extern const Profile PROFILES[3];
 const Profile& profile(const string& key);
+const char* const X264_PRESETS[9] = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"};
 
 struct HwEnc {
     string key;
@@ -131,6 +137,7 @@ struct R4 {
     int x = 0, y = 0, w = 0, h = 0;
 };
 R4 window_rect(HWND h);
+int screen_rate(const R4& r);                                  // the refresh rate of the screen that holds most of r (Hz)
 DWORD process_of(HWND h);
 void bring_to_front(HWND h);
 POINT cursor_pos();
@@ -190,7 +197,7 @@ struct Card;
 
 class Recording {
 public:
-    Recording(const wstring& ffmpeg, const Target& target, const fs::path& out_dir, bool sound, bool cursor, const string& quality,
+    Recording(const wstring& ffmpeg, const Target& target, const fs::path& out_dir, bool sound, bool cursor, const Comp& comp,
               const wstring& webcam, const string& corner, bool mic, const wstring& mic_device);
     ~Recording();
     bool start();
@@ -249,7 +256,8 @@ private:
     double start_wall_ = -1, wall_off_ = 0;                    // the wall clock of the first picture (ffmpeg says it), and wall clock minus now()
     bool final_ready_ = false;                                 // the live video has the final size and quality: saving copies it
     wstring kept_;
-    string quality_, corner_;
+    Comp comp_;
+    string corner_;
     bool cursor_;
     Proc proc_;
     R4 area_, cap_;                                            // cap_: the rectangle of the screen that is captured

@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.4.0
+// Version du fichier : 1.5.0
 // Fonction du fichier : Entry points of the user interface: the application folder, run_app and the picker test helper.
 
 #pragma once

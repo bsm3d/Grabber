@@ -1,6 +1,6 @@
 ﻿# Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.4.0
+# Version du fichier : 1.5.0
 # Fonction du fichier : Quiet end to end test script that runs Grabber.exe on picture files and checks pixels, recordings and screenshots.
 
 # End to end checks of Grabber.exe, quiet: no window is shown, the focus and the mouse are left alone. Picture files stand for the screen
@@ -58,6 +58,21 @@ if ($mp4) {
     $wh = & ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 $mp4.FullName
     Check 'zone size 640x360' ($wh -eq '640,360') $wh
     Check 'zone colour red' (Near (Pixel $mp4.FullName 1.5 'crop=2:2:iw/2:ih/2') 208 16 16)
+    $fr = & ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 $mp4.FullName
+    Check 'zone at 30 fps by default' ($fr -eq '30/1') $fr
+}
+
+# 2a. the same zone at 60 fps with a compression set by hand (Advanced...): 60 pictures a second kept, the sound at its bitrate
+$out = Join-Path $work 'zone60'
+$rc = Run-Exe @('--rec-test', $out, '3', '300', '200', '640', '360', 'sound', 'fps:60', 'crf:30', 'abr:192') 90
+$mp4 = Get-ChildItem $out -Filter *.mp4 -ErrorAction SilentlyContinue | Select-Object -First 1
+Check '60 fps recording' ($rc -eq 0 -and $mp4) "exit $rc"
+if ($mp4) {
+    $fr = & ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 $mp4.FullName
+    $n = [int](& ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 $mp4.FullName)
+    Check '60 fps kept' ($fr -eq '60/1' -and $n -ge 120) "$fr, $n pictures"
+    $ab = [int](& ffprobe -v error -select_streams a:0 -show_entries stream=bit_rate -of csv=p=0 $mp4.FullName)
+    Check 'sound at 192 kb/s' ($ab -gt 150000 -and $ab -lt 230000) "$ab"
 }
 
 # 2b. AVI and PNG sequence of the same zone: full size, and the very colour of the picture (nothing is compressed away)

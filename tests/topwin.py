@@ -1,6 +1,6 @@
 # Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.4.0
+# Version du fichier : 1.5.0
 # Fonction du fichier : Test helper that opens a frameless, always on top, coloured window for the capture tests.
 
 import sys

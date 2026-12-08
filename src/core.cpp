@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.4.0
+// Version du fichier : 1.5.0
 // Fonction du fichier : Recording engine: captures a screen, zone, window or several applications with ffmpeg and WASAPI sound, then encodes the final MP4.
 
 // The video goes to temporary files, the sound to a WAV on the same clock. On stop both go into one last encode, then the temporaries are deleted.
@@ -27,9 +27,9 @@
 // ------------------------------------------------------------------------------------------------ compression
 // the three ways to write the final MP4 (H.264 + AAC), all in Full HD (the size is the same, the compression changes)
 const Profile PROFILES[3] = {
-    {"streaming", L"Streaming  (Full HD, light file)", 1920, 1080, 26, "veryfast", 30, "96k", "4M", "8M"},
-    {"web", L"Web  (Full HD, balanced)", 1920, 1080, 23, "fast", 30, "128k", "8M", "16M"},
-    {"full", L"Full HD  (best quality)", 1920, 1080, 18, "medium", 30, "192k", nullptr, nullptr},
+    {"streaming", L"Streaming  (Full HD, light file)", {1920, 1080, 26, "veryfast", "p5", 96, 4000, false}},
+    {"web", L"Web  (Full HD, balanced)", {1920, 1080, 23, "fast", "p5", 128, 8000, false}},
+    {"full", L"Full HD  (best quality)", {1920, 1080, 18, "medium", "p5", 192, 0, false}},
 };
 
 const Profile& profile(const string& key) {
@@ -59,20 +59,28 @@ static vector<wstring> args_of(std::initializer_list<string> l) {
 static void add(vector<wstring>& v, const vector<wstring>& more) { v.insert(v.end(), more.begin(), more.end()); }
 static void add(vector<wstring>& v, std::initializer_list<string> l) { add(v, args_of(l)); }
 
+// the cap of the bitrate, -maxrate and -bufsize: the cap of the compression is given for 30 pictures a second, more pictures get more room
+static vector<wstring> cap_args(const Comp& c, int fps) {
+    if (c.maxrate <= 0) return {};
+    int k = c.maxrate * std::max(30, fps) / 30;
+    return args_of({"-maxrate", std::to_string(k) + "k", "-bufsize", std::to_string(k * 2) + "k"});
+}
+
 // the ffmpeg arguments of one graphics-card encoder at about the quality of x264 at this crf.
 // hevc: NVENC refuses H.264 wider or taller than 4096 pixels (5120 x 1440 fails), HEVC goes to 8192
-static vector<wstring> hw_args(const string& key, int crf, const char* maxrate, const char* buf, bool hevc = false) {
+static vector<wstring> hw_args(const string& key, const Comp& cp, int fps, bool hevc = false) {
+    int crf = cp.crf;
     string c = std::to_string(crf);
     vector<wstring> a;
-    if (key == "nvenc" && hevc) add(a, {"-c:v", "hevc_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", c, "-b:v", "0", "-profile:v", "main"});
-    else if (key == "nvenc") add(a, {"-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", c, "-b:v", "0", "-profile:v", "high"});
+    if (key == "nvenc" && hevc) add(a, {"-c:v", "hevc_nvenc", "-preset", cp.nv, "-rc", "vbr", "-cq", c, "-b:v", "0", "-profile:v", "main"});
+    else if (key == "nvenc") add(a, {"-c:v", "h264_nvenc", "-preset", cp.nv, "-rc", "vbr", "-cq", c, "-b:v", "0", "-profile:v", "high"});
     else if (key == "qsv") add(a, {"-c:v", "h264_qsv", "-preset", "faster", "-global_quality", c, "-profile:v", "high"});
     else if (key == "amf") add(a, {"-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", c, "-qp_p", c, "-qp_b", c});
     else {                                                     // Media Foundation: the quality scale is 0 to 100
         int q = std::max(30, std::min(95, (int)std::lround(100 - (crf - 14) * 4)));
         add(a, {"-c:v", "h264_mf", "-hw_encoding", "1", "-rate_control", "quality", "-quality", std::to_string(q)});
     }
-    if (maxrate && key != "mf") add(a, {"-maxrate", maxrate, "-bufsize", buf});
+    if (key != "mf") add(a, cap_args(cp, fps));
     return a;
 }
 
@@ -86,7 +94,9 @@ static vector<HwEnc> hw_probe(const wstring& ffmpeg) {
         if (out.find(d.name) == string::npos) continue;
         vector<wstring> cmd = {ffmpeg};
         add(cmd, {"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30", "-frames:v", "15", "-pix_fmt", pix_fmt(d.key)});
-        add(cmd, hw_args(d.key, 22, nullptr, nullptr));
+        Comp probe;
+        probe.crf = 22;
+        add(cmd, hw_args(d.key, probe, 30));
         add(cmd, {"-f", "null", "-"});
         string o2, e2;                                         // not out: it holds the list of the encoders, still being read
         if (run_capture(cmd, o2, e2, 30000) == 0) found.push_back({d.key, d.label});
@@ -111,16 +121,30 @@ static string pick_encoder(const wstring& ffmpeg) {
     return k.empty() ? "cpu" : k[0].key;
 }
 
-static vector<wstring> video_args(const string& key, int crf, const char* preset, const char* maxrate, const char* buf, bool live, bool wide = false) {
+static vector<wstring> video_args(const string& key, const Comp& c, int fps, bool live, bool wide = false) {
     if (key == "lossless") return args_of({"-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0"});        // the capture of AVI and PNG
     if (key == "cpu") {
         vector<wstring> a;
-        add(a, {"-c:v", "libx264", "-preset", preset, "-crf", std::to_string(crf)});
+        add(a, {"-c:v", "libx264", "-preset", c.preset, "-crf", std::to_string(c.crf)});
         if (!live) add(a, {"-profile:v", "high"});
-        if (maxrate) add(a, {"-maxrate", maxrate, "-bufsize", buf});
+        add(a, cap_args(c, fps));
         return a;
     }
-    return hw_args(key, crf, maxrate, buf, live && wide);
+    return hw_args(key, c, fps, live && wide);
+}
+
+// the refresh rate of the screen that holds most of the rectangle: 60 when Windows does not say it
+int screen_rate(const R4& r) {
+    RECT rc = {r.x, r.y, r.x + std::max(1, r.w), r.y + std::max(1, r.h)};
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof mi;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof dm;
+    if (!GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) || !EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 60;
+    int hz = (int)dm.dmDisplayFrequency;
+    if (hz <= 1) return 60;                                    // 0 and 1: the default rate of the hardware
+    if (hz % 10 == 9 || hz % 12 == 11) ++hz;                   // 59.94 Hz is said 59: the video takes 60 (and 119, 143, 239 the same)
+    return std::max(10, std::min(240, hz));
 }
 
 // ddagrab (DXGI desktop duplication) only sees the outputs of the first graphics adapter, the one D3D11 opens by default:
@@ -689,10 +713,9 @@ static fs::path make_temp_dir() {
     return fs::path();                                         // no temporary folder: the recording cannot start, and nothing is ever deleted
 }
 
-Recording::Recording(const wstring& ffmpeg, const Target& tg, const fs::path& out_dir, bool sound, bool cursor, const string& quality,
+Recording::Recording(const wstring& ffmpeg, const Target& tg, const fs::path& out_dir, bool sound, bool cursor, const Comp& comp,
                      const wstring& webcam, const string& corner, bool mic_on, const wstring& mic_device)
-    : target(tg), ffmpeg_(ffmpeg), webcam_(webcam), out_dir_(out_dir), quality_(quality), corner_(corner), cursor_(cursor) {
-    quality_ = profile(quality).key;
+    : target(tg), ffmpeg_(ffmpeg), webcam_(webcam), out_dir_(out_dir), comp_(comp), corner_(corner), cursor_(cursor) {
     if (corner_ != "bl" && corner_ != "br" && corner_ != "tl" && corner_ != "tr") corner_ = "bl";
     dir = make_temp_dir();
     video_ = dir / L"video_%03d.mkv";
@@ -1005,9 +1028,10 @@ bool Recording::start() {
     if (out_idx >= 0)
         add(dda, {"-f", "lavfi", "-i", F("ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d:offset_x=%d:offset_y=%d:video_size=%dx%d", out_idx, fps,
                                          cursor_ ? 1 : 0, cap_.x - mon.x, cap_.y - mon.y, cap_.w, cap_.h)});
-    const Profile& P = profile(quality_);
+    const Comp& P = comp_;
     R4 src = target.kind == Target::APPS ? win_size : R4{0, 0, w, h};
-    int box_w = lossless() ? 1 << 20 : P.box_w, box_h = lossless() ? 1 << 20 : P.box_h;        // AVI and PNG keep every pixel
+    bool full = lossless() || P.box_w <= 0 || P.box_h <= 0;           // AVI and PNG keep every pixel, and the compression may keep the size
+    int box_w = full ? 1 << 20 : P.box_w, box_h = full ? 1 << 20 : P.box_h;
     fit_size(src.w ? src.w : w, src.h ? src.h : h, box_w, box_h, out_w, out_h);
     string pf = lossless() ? "bgr0" : "yuv420p";
     bool wide = w > 4096 || h > 4096;
@@ -1016,7 +1040,8 @@ bool Recording::start() {
     auto command = [&](bool from_dda, const string& key, bool& ready) {
         // NVENC takes the pictures where ddagrab leaves them, on the graphics card; anything else brings them back first
         bool on_card = from_dda && key == "nvenc";
-        ready = on_card && !lossless() && target.kind != Target::APPS && !has_cam() && fps == P.fps;
+        // the final MP4 is H.264: NVENC makes it up to 4096 pixels; the processor chosen for the MP4 makes it when saving
+        ready = on_card && !lossless() && target.kind != Target::APPS && !has_cam() && !P.cpu && out_w <= 4096 && out_h <= 4096;
         // A bigger picture is shrunk while recording, by lanczos on the processor: on the card, scale_d3d11 is softer (36.7 dB against lanczos,
         // about bilinear) and fringes the text in colour, and CUDA or Vulkan cannot take ddagrab's pictures here. About a quarter of a core
         // on 1920 x 1200 (4 threads), against a whole second encode when saving
@@ -1042,12 +1067,15 @@ bool Recording::start() {
             add(cmd, {"-vf", crop});
         }
         if (ready) {                                           // the quality of the chosen compression, at a steady rate as the final encode makes it
-            add(cmd, video_args(key, P.crf, P.preset, P.maxrate, P.buf, true));
+            add(cmd, video_args(key, P, fps, true));
             add(cmd, {"-fps_mode", "cfr", "-r", std::to_string(fps)});
             // BT.601, as NVENC turns the card's pictures and as the final encode says it (see final_cmd)
             add(cmd, {"-colorspace", "bt470bg", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv"});
         } else {
-            add(cmd, video_args(key, 20, "veryfast", nullptr, nullptr, true, wide));
+            Comp live;                                         // the pieces are encoded again when saving: fast, and good enough for that
+            live.crf = 20;
+            live.preset = "veryfast";
+            add(cmd, video_args(key, live, fps, true, wide));
         }
         if (!on_card) add(cmd, {"-pix_fmt", pix_fmt(key)});
         return cmd;
@@ -1375,7 +1403,7 @@ wstring Recording::stop_and_save() {
         return fs::is_regular_file(format == "png" ? out / L"frame_000001.png" : out, e2);
     };
     if (joined) {
-        string first = lossless() ? "raw" : pick_encoder(ffmpeg_);
+        string first = lossless() ? "raw" : comp_.cpu ? "cpu" : pick_encoder(ffmpeg_);
         vector<string> keys = {first};
         if (!lossless() && first != "cpu") keys.push_back("cpu");          // the graphics card fails here: the processor does it
         for (auto& key : keys) {
@@ -1472,8 +1500,8 @@ void Recording::audio_cuts(vector<string>& parts) const {
 // vin: the video input (one piece, or the list of the pieces); tracks: the sounds, each one put on the clock of the first picture
 vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<AudioTrack*>& tracks, const fs::path& out, const string& enc,
                                      const vector<Seg>& segs, bool& copied) const {
-    const Profile& P = profile(quality_);
-    int f = std::min(fps, P.fps);
+    const Comp& P = comp_;
+    int f = fps;
     int ow = out_w, oh = out_h;
     bool has_audio = !tracks.empty();
     string vmain = F("fps=%d,scale=%d:%d:flags=lanczos,setsar=1,format=%s", f, ow, oh, graph_pix());
@@ -1591,13 +1619,13 @@ vector<wstring> Recording::final_cmd(const vector<wstring>& vin, const vector<Au
         if (copied) {
             add(cmd, {"-c:v", "copy"});
         } else {
-            add(cmd, video_args(enc, P.crf, P.preset, P.maxrate, P.buf, false));
+            add(cmd, video_args(enc, P, f, false));
             add(cmd, {"-pix_fmt", pix_fmt(enc)});
             // the screen is turned to YUV with the BT.601 matrix, by ffmpeg as by NVENC: said in the file, as NVENC does, or a player
             // takes BT.709 for HD and the colours drift (red 208,16,16 read back as 223,34,11)
             add(cmd, {"-colorspace", "bt470bg", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv"});
         }
-        if (has_audio) add(cmd, {"-c:a", "aac", "-b:a", P.abr});
+        if (has_audio) add(cmd, {"-c:a", "aac", "-b:a", std::to_string(P.abr) + "k"});
         add(cmd, {"-movflags", "+faststart"});
     }
     cmd.push_back(out.wstring());

@@ -1,10 +1,10 @@
 ﻿; Grabber
 ; © Benoit Saint-Moulin - 2026
-; Version du fichier : 1.4.0
+; Version du fichier : 1.5.0
 ; Fonction du fichier : Inno Setup script that packs the Grabber distribution folder into a per-user installer with version and icons.
 
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.5.0"
 #endif
 #define AppName "Grabber"
 #define AppExe "Grabber.exe"

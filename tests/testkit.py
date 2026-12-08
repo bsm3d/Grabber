@@ -1,6 +1,6 @@
 # Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.4.0
+# Version du fichier : 1.5.0
 # Fonction du fichier : Shared helpers of the quiet tests: picture files that stand for the screen, hidden windows and the program under test.
 
 # Nothing here shows a window, takes the focus or moves the mouse.

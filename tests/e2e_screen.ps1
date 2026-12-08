@@ -1,6 +1,6 @@
 ﻿# Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.4.0
+# Version du fichier : 1.5.0
 # Fonction du fichier : On screen test script that records real test windows, only on request since it takes over the screen and the mouse.
 
 # The checks e2e.ps1 cannot do: the capture of the real screen. It SHOWS windows, TAKES the focus and MOVES the mouse for about a minute,

@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.4.0
+// Version du fichier : 1.5.0
 // Fonction du fichier : Entry point of Grabber: handles the command line test modes, otherwise starts the main window.
 
 // Command line, for tests (otherwise the program is a window):
@@ -51,14 +51,20 @@ static int rec_test(const vector<wstring>& a) {
     bool sound = false, use_mic = false;
     wstring cam;
     string format = "mp4";
+    int fps = 30;
+    Comp comp = profile("web").c;
     for (size_t i = 6; i < a.size(); ++i) {
         if (a[i] == L"sound") sound = true;
         else if (a[i] == L"mic") use_mic = true;
         else if (a[i] == L"avi" || a[i] == L"png") format = U(a[i]);
         else if (a[i].rfind(L"cam:", 0) == 0) cam = a[i].substr(4);
+        else if (a[i].rfind(L"fps:", 0) == 0) fps = std::max(1, _wtoi(a[i].c_str() + 4));
+        else if (a[i].rfind(L"crf:", 0) == 0) comp.crf = _wtoi(a[i].c_str() + 4);
+        else if (a[i].rfind(L"abr:", 0) == 0) comp.abr = _wtoi(a[i].c_str() + 4);
     }
-    Recording rec(ff, t, out, sound, true, "web", cam, "br", use_mic, L"");
+    Recording rec(ff, t, out, sound, true, comp, cam, "br", use_mic, L"");
     rec.format = format;
+    rec.fps = fps;
     progress(out, "starting");
     bool ok = rec.start();
     progress(out, "started");
@@ -111,7 +117,7 @@ static int apps_test(const vector<wstring>& a) {
     Target t;
     t.kind = Target::APPS;
     t.apps = {{ha, a[1]}, {hb, a[2]}};
-    Recording rec(ff, t, out, false, false, "web", L"test:1", "tr", false, L"");
+    Recording rec(ff, t, out, false, false, profile("web").c, L"test:1", "tr", false, L"");
     if (a.size() > 4) rec.format = U(a[4]);
     bool ok = rec.start();
     log += F("start: %d  area %dx%d  out %dx%d\n", ok, rec.w, rec.h, rec.out_w, rec.out_h);
@@ -212,7 +218,7 @@ static int sync_test(const vector<wstring>& a) {
     t.r = {300, 200, 640, 360};
     Tone tone;
     tone.open(a[1]);
-    Recording rec(find_ffmpeg(), t, out, true, false, "web", L"", "br", false, L"");
+    Recording rec(find_ffmpeg(), t, out, true, false, profile("web").c, L"", "br", false, L"");
     string log;
     bool ok = rec.start();
     if (ok) {

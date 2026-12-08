@@ -1,6 +1,6 @@
 ﻿# Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.4.0
+# Version du fichier : 1.5.0
 # Fonction du fichier : PowerShell build script that compiles Grabber with MinGW-w64 and packs the program, zip and installer, or only syntax-checks.
 
 # Builds Grabber with MinGW-w64 (MSYS2 ucrt64), statically linked: no runtime to install next to it.

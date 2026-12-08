@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.4.0
+// Version du fichier : 1.5.0
 // Fonction du fichier : Implementation of Grabber's windows: main window, card editor, about box, zone picker and click circles.
 
 #include "toolkit.h"
@@ -434,6 +434,113 @@ static void about_box(HWND owner) {
     };
     SetFocus(dlg);
     run_modal(owner, dlg, d.done);
+}
+
+// ------------------------------------------------------------------------------------------------ the compression set by hand
+static const int ADV_HEIGHTS[5] = {720, 1080, 1440, 2160, 0};
+static const int ADV_ABR[5] = {96, 128, 192, 256, 320};
+static const char* const NV_OF_X264[9] = {"p1", "p2", "p3", "p4", "p5", "p6", "p7", "p7", "p7"};
+
+// the settings of Advanced... as a compression (height 0: the size of the capture)
+static Comp custom_comp(bool cpu, int crf, int preset, int height, int maxrate_mb, int abr) {
+    Comp c;
+    c.cpu = cpu;
+    c.crf = std::max(1, std::min(51, crf));                    // x264 at 0 is lossless, which High profile refuses
+    preset = std::max(0, std::min(8, preset));
+    c.preset = X264_PRESETS[preset];
+    c.nv = NV_OF_X264[preset];
+    c.box_h = height;
+    c.box_w = height * 16 / 9;
+    c.maxrate = std::max(0, maxrate_mb) * 1000;
+    c.abr = abr;
+    return c;
+}
+
+static int preset_index(const string& p) {
+    for (int i = 0; i < 9; ++i)
+        if (p == X264_PRESETS[i]) return i;
+    return 4;
+}
+
+struct AdvDlg : FormWindow {
+    bool done = false, ok = false;
+    LRESULT on_message(UINT m, WPARAM wp, LPARAM, bool& handled) override {
+        handled = true;
+        if (m == WM_CLOSE) done = true;
+        else if (m == WM_KEYDOWN && wp == VK_ESCAPE) done = true;
+        else if (m == WM_KEYDOWN && wp == VK_RETURN) ok = done = true;
+        else handled = false;
+        return 0;
+    }
+};
+
+// the compression of the MP4 by hand; false when cancelled. The values start from the Web profile
+static bool advanced_dialog(HWND owner, Comp& c) {
+    AdvDlg d;
+    HWND dlg = make_dialog(&d, owner, L"Compression of the MP4", 460, 300);
+    Form& f = d.form;
+    auto R = [&](int x, int y, int w, int h) { return RECT{f.px(x), f.px(y), f.px(x + w), f.px(y + h)}; };
+    auto row = [&](int id, const wchar_t* name, int y, const wchar_t* hint, int hx) {
+        f.add(K_LABEL, id, name)->r = R(12, y, 110, 26);
+        if (hint) {
+            Widget* h = f.add(K_LABEL, id + 50, hint);
+            h->r = R(hx, y, 448 - hx, 26);
+            h->dim = true;
+        }
+    };
+    row(1, L"Encoder", 14, nullptr, 0);
+    Widget* enc = f.add(K_COMBO, 2);
+    enc->items = {L"Graphics card when there is one", L"Processor (x264: slower, finer)"};
+    enc->r = R(124, 14, 324, 26);
+    row(3, L"Quality", 50, L"lower is finer: 18 fine, 23 balanced", 214);
+    Widget* q = f.add(K_SPIN, 4);
+    q->minv = 1;
+    q->maxv = 51;
+    q->r = R(124, 50, 80, 26);
+    row(5, L"Speed", 86, L"slower: a smaller file", 298);
+    Widget* sp = f.add(K_COMBO, 6);
+    for (auto* s : X264_PRESETS) sp->items.push_back(W(s));
+    sp->r = R(124, 86, 164, 26);
+    row(7, L"Largest size", 122, L"never enlarged", 298);
+    Widget* sz = f.add(K_COMBO, 8);
+    sz->items = {L"1280 x 720", L"1920 x 1080  (Full HD)", L"2560 x 1440", L"3840 x 2160  (4K)", L"Size of the capture"};
+    sz->r = R(124, 122, 164, 26);
+    row(9, L"Bitrate cap", 158, L"0: none. Given for 30 fps", 244);
+    Widget* mr = f.add(K_SPIN, 10);
+    mr->minv = 0;
+    mr->maxv = 200;
+    mr->suffix = L" Mb/s";
+    mr->r = R(124, 158, 110, 26);
+    row(11, L"Sound", 194, nullptr, 0);
+    Widget* ab = f.add(K_COMBO, 12);
+    ab->items = {L"AAC 96 kb/s", L"AAC 128 kb/s", L"AAC 192 kb/s", L"AAC 256 kb/s", L"AAC 320 kb/s"};
+    ab->r = R(124, 194, 164, 26);
+    auto show = [&](const Comp& v) {
+        enc->sel = v.cpu ? 1 : 0;
+        q->val = v.crf;
+        sp->sel = preset_index(v.preset);
+        sz->sel = 4;
+        for (int i = 0; i < 5; ++i)
+            if (v.box_h == ADV_HEIGHTS[i]) sz->sel = i;
+        mr->val = v.maxrate / 1000;
+        ab->sel = 1;
+        for (int i = 0; i < 5; ++i)
+            if (v.abr == ADV_ABR[i]) ab->sel = i;
+        f.redraw();
+    };
+    show(c);
+    f.add(K_BUTTON, 20, L"Reset")->r = R(12, 258, 90, 28);
+    f.add(K_BUTTON, 21, L"OK")->r = R(276, 258, 80, 28);
+    f.add(K_BUTTON, 22, L"Cancel")->r = R(364, 258, 84, 28);
+    f.on_action = [&](Widget& w) {
+        if (w.id == 20) show(profile("web").c);
+        else if (w.id == 21) d.ok = d.done = true;
+        else if (w.id == 22) d.done = true;
+    };
+    SetFocus(dlg);
+    run_modal(owner, dlg, d.done);
+    if (d.ok) c = custom_comp(enc->sel == 1, q->val, sp->sel, ADV_HEIGHTS[std::max(0, sz->sel)], mr->val, ADV_ABR[std::max(0, ab->sel)]);
+    return d.ok;
 }
 
 // ------------------------------------------------------------------------------------------------ the card editor
@@ -993,8 +1100,9 @@ enum {
     ID_R_ZONE = 1, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_ZONE_LBL, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_QUALITY, ID_SOUND,
     ID_CURSOR, ID_CLICKS, ID_MIC_K, ID_MIC, ID_CAM_K, ID_CORNER, ID_CAM, ID_H_WHAT, ID_H_OPT, ID_H_CARDS, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_LBL,
     ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_LBL, ID_OUTRO_SECS, ID_DIR_LBL, ID_DIR_BTN, ID_LINE, ID_REC, ID_STOP, ID_HIDE, ID_STATUS, ID_FORMAT, ID_SHOT, ID_PLAY,
-    ID_FOLDER, ID_ABOUT, ID_KEYS
+    ID_FOLDER, ID_ABOUT, ID_KEYS, ID_FPS_LBL, ID_FPS, ID_ADV, ID_DIR_DEF
 };
+static const int FPS_VALUES[6] = {24, 25, 30, 50, 60, 0};      // 0: the rate of the screen
 
 // ------------------------------------------------------------------------------------------------ the icon beside the clock
 enum TrayState { TRAY_READY, TRAY_REC, TRAY_PAUSE, TRAY_BUSY, TRAY_STATES };
@@ -1029,7 +1137,8 @@ struct MainWindow : FormWindow {
     bool quit_after = false, have_zone = false, apps_loaded = false, shown_once = false, starting = false, stop_pending = false;
     wstring note;                                              // added to the status after saving (ffmpeg stopped by itself...)
     R4 zone;
-    wstring last, out_dir, done_path, done_err;
+    wstring last, out_dir, def_dir, done_path, done_err;
+    Comp custom = profile("web").c;                            // the compression of Advanced..., the last item of the list
     double done_secs = 0;
     vector<WinInfo> wins;
     Card cards[2];
@@ -1081,6 +1190,9 @@ struct MainWindow : FormWindow {
     void load_settings();
     void save_settings();
     void video_size(int& vw, int& vh);
+    R4 target_rect();
+    int chosen_fps();
+    Comp chosen_comp() { return w(ID_QUALITY)->sel == 3 ? custom : PROFILES[std::max(0, std::min(2, w(ID_QUALITY)->sel))].c; }
     bool on_close();
     void action(Widget& wd);
     LRESULT on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) override;
@@ -1121,6 +1233,10 @@ void MainWindow::build() {
     w(ID_FORMAT)->sel = 0;
     Widget* q = f.add(K_COMBO, ID_QUALITY);
     for (auto& p : PROFILES) q->items.push_back(p.label);
+    q->items.push_back(L"Custom  (set in Advanced...)");
+    f.add(K_LABEL, ID_FPS_LBL, L"Frame rate");
+    f.add(K_COMBO, ID_FPS)->items = {L"24 fps", L"25 fps", L"30 fps", L"50 fps", L"60 fps", L"As the screen"};
+    f.add(K_BUTTON, ID_ADV, L"Advanced...");
     f.add(K_CHECK, ID_SOUND, L"Sound of the PC");
     f.add(K_CHECK, ID_CURSOR, L"Mouse cursor");
     f.add(K_CHECK, ID_CLICKS, L"Show the clicks (circle)");
@@ -1158,6 +1274,7 @@ void MainWindow::build() {
         sp->suffix = L" s";
     }
     f.add(K_LABEL, ID_DIR_LBL);
+    f.add(K_BUTTON, ID_DIR_DEF, L"Default");
     f.add(K_BUTTON, ID_DIR_BTN, L"Folder...");
     f.add(K_LINE, ID_LINE);
     f.add(K_BUTTON, ID_REC, L"Record   F5");
@@ -1205,6 +1322,10 @@ void MainWindow::layout() {
     place(ID_FORMAT, M, y, 170, 26);
     place(ID_QUALITY, M + 178, y, IW - 178, 26);
     y += 34;
+    place(ID_FPS_LBL, M, y, 80, 26);
+    place(ID_FPS, M + 86, y, 170, 26);
+    place(ID_ADV, M + IW - 120, y, 120, 26);
+    y += 34;
     place(ID_SOUND, M, y, 140, 22);
     place(ID_CURSOR, M + 150, y, 130, 22);
     place(ID_CLICKS, M + 290, y, 206, 22);
@@ -1226,7 +1347,8 @@ void MainWindow::layout() {
         place(ks[i] + 3, M + IW - 70, y - 2, 70, 26);
         y += 32;
     }
-    place(ID_DIR_LBL, M, y, IW - 100, 26);
+    place(ID_DIR_LBL, M, y, IW - 184, 26);
+    place(ID_DIR_DEF, M + IW - 176, y, 80, 26);
     place(ID_DIR_BTN, M + IW - 90, y, 90, 26);
     y += 36;
     place(ID_LINE, M, y, IW, 8);
@@ -1290,6 +1412,20 @@ void MainWindow::video_size(int& vw, int& vh) {
         vw = std::max(2, t.r.w);
         vh = std::max(2, t.r.h);
     }
+}
+
+// the part of the screen recorded, to know its refresh rate (no target yet: the main screen)
+R4 MainWindow::target_rect() {
+    Target t = target();
+    if (t.kind == Target::WINDOW) return window_rect(t.hwnd);
+    if (t.kind == Target::APPS) return t.apps.empty() ? R4{} : window_rect(t.apps[0].hwnd);
+    if (t.kind == Target::REGION || t.kind == Target::SCREEN) return t.r;
+    return R4{0, 0, 1, 1};
+}
+
+int MainWindow::chosen_fps() {
+    int i = std::max(0, std::min(5, w(ID_FPS)->sel));
+    return FPS_VALUES[i] ? FPS_VALUES[i] : screen_rate(target_rect());
 }
 
 void MainWindow::refresh_windows() {
@@ -1367,9 +1503,12 @@ void MainWindow::update() {
     w(ID_SHOT)->enabled = !b && target().kind != Target::NONE;
     bool free = !recording && !b;
     for (int id : {ID_R_ZONE, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_SOUND, ID_CURSOR, ID_CLICKS,
-                   ID_QUALITY, ID_FORMAT, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_SECS, ID_DIR_BTN})
+                   ID_QUALITY, ID_FORMAT, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_SECS, ID_DIR_BTN, ID_FPS})
         w(id)->enabled = free;
     w(ID_QUALITY)->enabled = free && w(ID_FORMAT)->sel <= 0;          // the compression is the MP4's
+    w(ID_ADV)->enabled = w(ID_QUALITY)->enabled;
+    w(ID_DIR_DEF)->enabled = free && !def_dir.empty() && fs::path(out_dir) != fs::path(def_dir);
+    if (free) w(ID_FPS)->items[5] = fmt_w("As the screen  (%d fps)", screen_rate(target_rect()));
     bool has_mic = w(ID_MIC)->items.empty() || w(ID_MIC)->item_text() != L"no microphone found";
     w(ID_MIC_K)->enabled = free && has_mic;
     w(ID_MIC)->enabled = free && has_mic;
@@ -1619,9 +1758,10 @@ void MainWindow::start_recording() {
     static const char* corners[4] = {"bl", "br", "tl", "tr"};
     string corner = corners[std::max(0, std::min(3, w(ID_CORNER)->sel))];
     bool mic = w(ID_MIC_K)->checked && w(ID_MIC_K)->enabled;
-    pending.reset(new Recording(ffmpeg, t, out_dir, w(ID_SOUND)->checked, w(ID_CURSOR)->checked, PROFILES[std::max(0, w(ID_QUALITY)->sel)].key, webcam, corner,
+    pending.reset(new Recording(ffmpeg, t, out_dir, w(ID_SOUND)->checked, w(ID_CURSOR)->checked, chosen_comp(), webcam, corner,
                                 mic, w(ID_MIC)->enabled ? w(ID_MIC)->item_text() : L""));
     pending->format = FORMATS[std::max(0, std::min(2, w(ID_FORMAT)->sel))];
+    pending->fps = chosen_fps();
     HWND hw = form.hwnd;
     Recording* r = pending.get();
     std::thread([r, hw] {
@@ -1802,6 +1942,25 @@ void MainWindow::action(Widget& wd) {
         case ID_OUTRO_EDIT:
             edit_card(1);
             break;
+        case ID_DIR_DEF:
+            out_dir = def_dir;
+            w(ID_DIR_LBL)->text = out_dir;
+            update();
+            break;
+        case ID_ADV: {
+            Comp c = custom;
+            if (advanced_dialog(form.hwnd, c)) {
+                custom = c;
+                w(ID_QUALITY)->sel = 3;
+                set_status(L"The MP4 uses the compression of Advanced.");
+            }
+            update();
+            break;
+        }
+        case ID_FPS:
+            if (w(ID_FPS)->sel == 5) set_status(fmt_w("The video takes the rate of the screen recorded: %d pictures a second now.", chosen_fps()));
+            else set_status(L"");
+            break;
         case ID_DIR_BTN: {
             ModalGuard guard;                                  // F5 does nothing while the folder is being chosen
             IFileOpenDialog* dlg = nullptr;
@@ -1822,6 +1981,7 @@ void MainWindow::action(Widget& wd) {
                         if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
                             out_dir = p;
                             w(ID_DIR_LBL)->text = out_dir;
+                            update();
                             CoTaskMemFree(p);
                         }
                         it->Release();
@@ -1836,8 +1996,9 @@ void MainWindow::action(Widget& wd) {
             update();
             int vw, vh;
             video_size(vw, vh);
-            if (wd.sel == 1) set_status(fmt_w("Uncompressed AVI at the full size: about %.1f GB a minute.", (double)(vw / 2 * 2) * (vh / 2 * 2) * 3 * 30 * 60 / 1073741824.0));
-            else if (wd.sel == 2) set_status(L"A folder of PNG pictures at the full size, 30 a second, with the sound in sound.wav.");
+            int fr = chosen_fps();
+            if (wd.sel == 1) set_status(fmt_w("Uncompressed AVI at the full size: about %.1f GB a minute.", (double)(vw / 2 * 2) * (vh / 2 * 2) * 3 * fr * 60 / 1073741824.0));
+            else if (wd.sel == 2) set_status(fmt_w("A folder of PNG pictures at the full size, %d a second, with the sound in sound.wav.", fr));
             else set_status(L"");
             break;
         }
@@ -1879,7 +2040,15 @@ void MainWindow::load_settings() {
     string q = ini.get("quality", "web");
     for (size_t i = 0; i < 3; ++i)
         if (q == PROFILES[i].key) w(ID_QUALITY)->sel = (int)i;
+    if (q == "custom") w(ID_QUALITY)->sel = 3;
     if (w(ID_QUALITY)->sel < 0) w(ID_QUALITY)->sel = 1;
+    const Comp& web = profile("web").c;
+    custom = custom_comp(ini.get_bool("adv_cpu", false), ini.get_int("adv_crf", web.crf), preset_index(ini.get("adv_preset", web.preset)),
+                         ini.get_int("adv_height", 1080), ini.get_int("adv_maxrate", web.maxrate / 1000), ini.get_int("adv_abr", web.abr));
+    string fr = ini.get("fps", "30");
+    w(ID_FPS)->sel = 2;
+    for (int i = 0; i < 6; ++i)
+        if (fr == (FPS_VALUES[i] ? std::to_string(FPS_VALUES[i]) : string("screen"))) w(ID_FPS)->sel = i;
     string fmt = ini.get("format", "mp4");
     w(ID_FORMAT)->sel = fmt == "avi" ? 1 : fmt == "png" ? 2 : 0;
     w(ID_SOUND)->checked = ini.get_bool("sound", true);
@@ -1911,7 +2080,8 @@ void MainWindow::load_settings() {
     fs::path def;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &vid))) def = fs::path(vid) / L"Grabber";
     CoTaskMemFree(vid);
-    out_dir = W(ini.get("dir", U(def.wstring())));
+    def_dir = def.wstring();
+    out_dir = W(ini.get("dir", U(def_dir)));
     w(ID_DIR_LBL)->text = out_dir;
     w(ID_KEYS)->checked = ini.get_bool("global_keys", true);
 }
@@ -1929,7 +2099,15 @@ void MainWindow::save_settings() {
     ini.set_bool("sound", w(ID_SOUND)->checked);
     ini.set_bool("cursor", w(ID_CURSOR)->checked);
     ini.set_bool("clicks", w(ID_CLICKS)->checked);
-    ini.set("quality", PROFILES[std::max(0, w(ID_QUALITY)->sel)].key);
+    ini.set("quality", w(ID_QUALITY)->sel == 3 ? "custom" : PROFILES[std::max(0, std::min(2, w(ID_QUALITY)->sel))].key);
+    int fi = std::max(0, std::min(5, w(ID_FPS)->sel));
+    ini.set("fps", FPS_VALUES[fi] ? std::to_string(FPS_VALUES[fi]) : "screen");
+    ini.set_bool("adv_cpu", custom.cpu);
+    ini.set_int("adv_crf", custom.crf);
+    ini.set("adv_preset", custom.preset);
+    ini.set_int("adv_height", custom.box_h);
+    ini.set_int("adv_maxrate", custom.maxrate / 1000);
+    ini.set_int("adv_abr", custom.abr);
     ini.set("format", FORMATS[std::max(0, std::min(2, w(ID_FORMAT)->sel))]);
     if (w(ID_CAM)->item_text() != L"no camera found") ini.set_bool("webcam", w(ID_CAM_K)->checked);          // unplugged: the choice is kept
     static const char* corners[4] = {"bl", "br", "tl", "tr"};
@@ -2243,11 +2421,14 @@ int run_app(HINSTANCE inst, int show, const wstring& shot_path) {
         DestroyWindow(hw);
         return 0;
     }
-    if (shot_path.rfind(L"about:", 0) == 0 || shot_path.rfind(L"card:", 0) == 0) {        // a picture of a dialog (used to look at the result)
-        bool about = shot_path[0] == L'a';
-        g_auto_shot = shot_path.substr(about ? 6 : 5);
+    if (shot_path.rfind(L"about:", 0) == 0 || shot_path.rfind(L"card:", 0) == 0 || shot_path.rfind(L"advanced:", 0) == 0) {        // a picture of a dialog (used to look at the result)
+        bool about = shot_path[0] == L'a' && shot_path[1] == L'b', adv = shot_path[1] == L'd';
+        g_auto_shot = shot_path.substr(about ? 6 : adv ? 9 : 5);
         if (about) {
             about_box(hw);
+        } else if (adv) {
+            Comp c = mw->custom;
+            advanced_dialog(hw, c);
         } else {
             Card c;
             c.text = "Title of the video\nsecond line";
