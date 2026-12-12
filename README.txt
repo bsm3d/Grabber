@@ -7,10 +7,11 @@ with the sound of the PC when it plays something and, if you tick it, your micro
   F6   stop and save (to the folder shown in the window, Videos\Grabber by default: "Folder..." picks another one,
        "Default" goes back to it)
   F7   take a screenshot: saved as a PNG in the same folder, and put in the clipboard
+  F8   cancel the recording: it is thrown away, nothing is saved, and F5 starts a new one at once
   F11  hide or show the tool (it is never in the recording)
 
-The four keys work from any program, so the tool can be hidden while you record. If another program already uses one of them,
-untick "F5, F6, F7 and F11 work from any program": the keys then work only when the window is in front.
+The five keys work from any program, so the tool can be hidden while you record. If another program already uses one of them,
+untick "F5, F6, F7, F8 and F11 work from any program": the keys then work only when the window is in front.
 
 Options
 - Format: MP4 video; AVI, uncompressed; or a PNG sequence (a folder of frame_000001.png... with sound.wav beside them).

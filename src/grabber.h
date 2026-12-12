@@ -1,6 +1,6 @@
 // Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.5.0
+// Version du fichier : 1.6.0
 // Fonction du fichier : Shared declarations of Grabber: the JSON value, INI settings, process runner, compression profiles and capture types.
 
 #pragma once
@@ -34,7 +34,7 @@ using std::vector;
 using std::wstring;
 
 #define APP_NAME L"Grabber"
-#define APP_VERSION L"1.5.0"
+#define APP_VERSION L"1.6.0"
 #define APP_SITE L"https://www.bsm3d.com"
 #define APP_RELEASES L"https://github.com/bsm3d/Grabber/releases/latest"
 

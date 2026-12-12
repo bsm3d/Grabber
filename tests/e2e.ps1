@@ -1,6 +1,6 @@
 ﻿# Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.5.0
+# Version du fichier : 1.6.0
 # Fonction du fichier : Quiet end to end test script that runs Grabber.exe on picture files and checks pixels, recordings and screenshots.
 
 # End to end checks of Grabber.exe, quiet: no window is shown, the focus and the mouse are left alone. Picture files stand for the screen
@@ -146,6 +146,11 @@ if ($mp4) {
         Check 'sound and picture within 0.3 s' $false "picture $tw, sound $($m.Success) (is something muting the PC?)"
     }
 }
+# 3b2. cancel: the recording is thrown away (no video, no temporary folder) and a new one can be made and saved at once
+$cw = Join-Path $work 'cancel'
+New-Item -ItemType Directory -Force $cw | Out-Null
+& $py (Join-Path $PSScriptRoot 'cancel_win.py') $Exe $cw
+Check 'cancel then record again' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
 # 3c. pause and resume: what happens during the pause (a blue picture, a tone) is not in the video, sound and picture stay together,
 # and the icon beside the clock follows (0 ready, 1 recording, 2 paused, 3 busy)
 $pw = Join-Path $work 'pause'

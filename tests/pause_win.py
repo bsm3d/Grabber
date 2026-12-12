@@ -1,6 +1,6 @@
 # Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.5.0
+# Version du fichier : 1.6.0
 # Fonction du fichier : Quiet test driver that records through the hidden program, pauses and resumes it with the keys' messages.
 
 # pause_win.py Grabber.exe workdir : red is recorded, then a pause during which the picture is blue and a tone plays, then green,

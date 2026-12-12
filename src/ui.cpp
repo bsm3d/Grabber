@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.5.0
+// Version du fichier : 1.6.0
 // Fonction du fichier : Implementation of Grabber's windows: main window, card editor, about box, zone picker and click circles.
 
 #include "toolkit.h"
@@ -22,7 +22,7 @@ using namespace Gdiplus;
 static const wchar_t* RIPPLE_CLASS = L"GrabberRipple";
 static const wchar_t* PICKER_CLASS = L"GrabberPicker";
 static const UINT WM_APP_STARTED = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_ZONE = WM_APP + 3, WM_APP_KEPT = WM_APP + 4, WM_APP_TRAY = WM_APP + 5,
-                  WM_APP_SHOT = WM_APP + 6, WM_APP_UPDATE = WM_APP + 7;
+                  WM_APP_SHOT = WM_APP + 6, WM_APP_UPDATE = WM_APP + 7, WM_APP_CANCELLED = WM_APP + 8;
 
 // screenshots taken, written to PNG by another thread; the program waits for them before it ends (GDI+ must still be there)
 struct ShotPic {
@@ -36,8 +36,8 @@ struct ShotJob {
     fs::path file;
 };
 static std::atomic<int> g_shots_pending{0};
-static const int KEY_VK[5] = {0, VK_F5, VK_F6, VK_F11, VK_F7};
-static const wchar_t* KEY_NAME[5] = {L"", L"F5", L"F6", L"F11", L"F7"};
+static const int KEY_VK[6] = {0, VK_F5, VK_F6, VK_F11, VK_F7, VK_F8};
+static const wchar_t* KEY_NAME[6] = {L"", L"F5", L"F6", L"F11", L"F7", L"F8"};
 static const char* FORMATS[3] = {"mp4", "avi", "png"};
 
 // tests: GRABBER_TRACE=file logs what the window does
@@ -1099,7 +1099,7 @@ static HWND open_picker(HWND notify) {
 enum {
     ID_R_ZONE = 1, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_ZONE_LBL, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_QUALITY, ID_SOUND,
     ID_CURSOR, ID_CLICKS, ID_MIC_K, ID_MIC, ID_CAM_K, ID_CORNER, ID_CAM, ID_H_WHAT, ID_H_OPT, ID_H_CARDS, ID_INTRO_K, ID_INTRO_EDIT, ID_INTRO_LBL,
-    ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_LBL, ID_OUTRO_SECS, ID_DIR_LBL, ID_DIR_BTN, ID_LINE, ID_REC, ID_STOP, ID_HIDE, ID_STATUS, ID_FORMAT, ID_SHOT, ID_PLAY,
+    ID_INTRO_SECS, ID_OUTRO_K, ID_OUTRO_EDIT, ID_OUTRO_LBL, ID_OUTRO_SECS, ID_DIR_LBL, ID_DIR_BTN, ID_LINE, ID_REC, ID_STOP, ID_CANCEL, ID_HIDE, ID_STATUS, ID_FORMAT, ID_SHOT, ID_PLAY,
     ID_FOLDER, ID_ABOUT, ID_KEYS, ID_FPS_LBL, ID_FPS, ID_ADV, ID_DIR_DEF
 };
 static const int FPS_VALUES[6] = {24, 25, 30, 50, 60, 0};      // 0: the rate of the screen
@@ -1134,7 +1134,7 @@ struct MainWindow : FormWindow {
     wstring ffmpeg;
     std::unique_ptr<Recording> rec, pending;
     std::atomic<bool> busy{false};
-    bool quit_after = false, have_zone = false, apps_loaded = false, shown_once = false, starting = false, stop_pending = false;
+    bool quit_after = false, have_zone = false, apps_loaded = false, shown_once = false, starting = false, stop_pending = false, cancel_pending = false, cancelling = false;
     wstring note;                                              // added to the status after saving (ffmpeg stopped by itself...)
     R4 zone;
     wstring last, out_dir, def_dir, done_path, done_err;
@@ -1181,6 +1181,8 @@ struct MainWindow : FormWindow {
     void started(bool ok);
     void tick();
     void stop_recording();
+    void cancel_recording(bool ask = true);
+    void cancelled();
     void saved();
     void toggle_hidden();
     void exclude();
@@ -1279,13 +1281,14 @@ void MainWindow::build() {
     f.add(K_LINE, ID_LINE);
     f.add(K_BUTTON, ID_REC, L"Record   F5");
     f.add(K_BUTTON, ID_STOP, L"Stop and save   F6");
+    f.add(K_BUTTON, ID_CANCEL, L"Cancel   F8");
     f.add(K_BUTTON, ID_SHOT, L"Screenshot   F7");
     f.add(K_BUTTON, ID_HIDE, L"Hide   F11");
     f.add(K_STATUS, ID_STATUS);
     f.add(K_BUTTON, ID_PLAY, L"Play");
     f.add(K_BUTTON, ID_FOLDER, L"Show in folder");
     f.add(K_BUTTON, ID_ABOUT, L"About");
-    f.add(K_CHECK, ID_KEYS, L"F5, F6, F7 and F11 work from any program");
+    f.add(K_CHECK, ID_KEYS, L"F5, F6, F7, F8 and F11 work from any program");
 }
 
 void MainWindow::layout() {
@@ -1355,8 +1358,10 @@ void MainWindow::layout() {
     y += 14;
     place(ID_REC, M, y, 110, 32);
     place(ID_STOP, M + 116, y, 150, 32);
-    place(ID_SHOT, M + 272, y, 136, 32);
-    place(ID_HIDE, M + 414, y, 82, 32);
+    place(ID_CANCEL, M + 272, y, 110, 32);
+    y += 38;
+    place(ID_SHOT, M, y, 136, 32);
+    place(ID_HIDE, M + 142, y, 82, 32);
     y += 42;
     // the status: as high as its text needs (two lines at least)
     {
@@ -1500,6 +1505,7 @@ void MainWindow::update() {
     w(ID_REC)->enabled = !b && (recording || (!ffmpeg.empty() && target().kind != Target::NONE));
     w(ID_REC)->text = !recording ? L"Record   F5" : rec->paused() ? L"Resume   F5" : L"Pause   F5";
     w(ID_STOP)->enabled = recording && !b;
+    w(ID_CANCEL)->enabled = recording && !b;
     w(ID_SHOT)->enabled = !b && target().kind != Target::NONE;
     bool free = !recording && !b;
     for (int id : {ID_R_ZONE, ID_R_SCREEN, ID_R_WINDOW, ID_R_APPS, ID_ZONE_BTN, ID_SCREEN, ID_WINDOW, ID_REFRESH, ID_APPS, ID_SOUND, ID_CURSOR, ID_CLICKS,
@@ -1533,7 +1539,7 @@ void MainWindow::tray_show() {
 void MainWindow::tray_update() {
     if (!tray_on) return;
     int st = busy ? TRAY_BUSY : rec ? (rec->paused() ? TRAY_PAUSE : TRAY_REC) : ffmpeg.empty() ? TRAY_BUSY : TRAY_READY;
-    const wchar_t* tip = busy ? (starting ? L"Grabber: starting..." : L"Grabber: saving...")
+    const wchar_t* tip = busy ? (starting ? L"Grabber: starting..." : cancelling ? L"Grabber: cancelling..." : L"Grabber: saving...")
                          : st == TRAY_REC ? L"Grabber: recording"
                          : st == TRAY_PAUSE ? L"Grabber: paused"
                          : st == TRAY_READY ? L"Grabber: ready" : L"Grabber: ffmpeg.exe was not found";
@@ -1591,7 +1597,7 @@ void MainWindow::toggle_hidden() {
 void MainWindow::register_keys(bool on) {
     wstring failed;
     hide_key = false;
-    for (int i = 1; i <= 4; ++i) {
+    for (int i = 1; i <= 5; ++i) {
         UnregisterHotKey(form.hwnd, i);
         if (!on) continue;
         bool got = RegisterHotKey(form.hwnd, i, MOD_NOREPEAT, KEY_VK[i]) != 0;
@@ -1606,6 +1612,7 @@ void MainWindow::hotkey(int id) {
     if (g_modal > 0) return;                                   // a dialog or the zone picker is open
     if (id == 1) record_or_pause();
     else if (id == 2) stop_recording();
+    else if (id == 5) cancel_recording();
     else if (id == 3) toggle_hidden();
     else if (id == 4) screenshot();
 }
@@ -1750,6 +1757,7 @@ void MainWindow::start_recording() {
     busy = true;
     starting = true;
     stop_pending = false;
+    cancel_pending = false;
     last.clear();
     set_status(L"Starting...");
     update();
@@ -1782,6 +1790,7 @@ void MainWindow::started(bool ok) {
     starting = false;
     if (!ok) {
         stop_pending = false;
+        cancel_pending = false;
         wstring e = pending ? pending->get_error() : L"";
         set_status(L"The recording did not start: " + (e.empty() ? L"unknown error" : e));
         pending.reset();
@@ -1798,6 +1807,12 @@ void MainWindow::started(bool ok) {
     SetTimer(form.hwnd, 1, 200, nullptr);
     tick();
     update();
+    if (cancel_pending) {                                      // F8 was pressed while it started: no question, it just began
+        cancel_pending = false;
+        stop_pending = false;
+        cancel_recording(false);
+        return;
+    }
     if (stop_pending) {                                        // F6 was pressed while it started
         stop_pending = false;
         stop_recording();
@@ -1836,7 +1851,10 @@ void MainWindow::tick() {
 }
 
 void MainWindow::stop_recording() {
-    if (busy && starting) stop_pending = true;
+    if (busy && starting) {
+        stop_pending = true;
+        cancel_pending = false;
+    }
     if (!rec || busy) return;
     std::unique_ptr<Recording> r = std::move(rec);
     KillTimer(form.hwnd, 1);
@@ -1870,6 +1888,57 @@ void MainWindow::stop_recording() {
         done_err = err;
         PostMessageW(hw, WM_APP_DONE, 0, 0);
     }).detach();
+}
+
+// F8 and its button: throws the recording away (nothing is saved, nothing is encoded) so that a new one can start at once. A recording that
+// already lasts a few seconds is not lost without a question
+void MainWindow::cancel_recording(bool ask) {
+    if (busy && starting) {
+        cancel_pending = true;
+        stop_pending = false;
+        return;
+    }
+    if (!rec || busy) return;
+    // hidden or minimised (F11): the key was pressed on purpose and a box would sit behind the filmed program, so no question then
+    if (ask && !test_quiet() && rec->elapsed() > 5 && IsWindowVisible(form.hwnd) && !IsIconic(form.hwnd)) {
+        int answer;
+        {
+            ModalGuard guard;                                  // F5, F6 and F8 do nothing while the question is open
+            answer = MessageBoxW(form.hwnd, L"Cancel this recording? It will be thrown away, nothing is saved.", APP_NAME,
+                                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND);
+        }
+        if (answer != IDYES || !rec || busy) return;          // else it ended by itself while the question was open
+    }
+    std::unique_ptr<Recording> r = std::move(rec);
+    KillTimer(form.hwnd, 1);
+    KillTimer(form.hwnd, 2);
+    click_watch = false;
+    note.clear();
+    busy = true;
+    cancelling = true;
+    set_status(L"Cancelling...");
+    SetWindowTextW(form.hwnd, APP_NAME);
+    update();
+    HWND hw = form.hwnd;
+    Recording* raw = r.release();
+    std::thread([raw, hw] {
+        try {
+            raw->abort();
+        } catch (...) {
+        }
+        delete raw;
+        PostMessageW(hw, WM_APP_CANCELLED, 0, 0);
+    }).detach();
+}
+
+void MainWindow::cancelled() {
+    trace("cancelled");
+    busy = false;
+    cancelling = false;
+    note.clear();
+    set_status(L"Recording cancelled, nothing was saved. Press F5 to start again.");
+    update();
+    layout();                                                  // the window stays as it was (hidden, or behind the program filmed): F5 starts again
 }
 
 // the bytes of a video, or of the files of a folder of pictures
@@ -2133,7 +2202,7 @@ bool MainWindow::on_close() {
     if (test_quiet() && (busy || rec)) return true;            // tests: no question on the screen, what was recorded is left where it is
     if (busy) {
         ModalGuard guard;
-        MessageBoxW(form.hwnd, L"The video is starting or being saved: wait a moment before quitting.", APP_NAME, MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(form.hwnd, L"The video is starting, being saved or cancelled: wait a moment before quitting.", APP_NAME, MB_OK | MB_ICONINFORMATION);
         return false;
     }
     if (rec) {
@@ -2196,6 +2265,9 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
         case WM_APP_DONE:
             saved();
             return 0;
+        case WM_APP_CANCELLED:
+            cancelled();
+            return 0;
         case WM_APP_SHOT:
             shot_saved((ShotJob*)lp);
             return 0;
@@ -2220,7 +2292,7 @@ LRESULT MainWindow::on_message(UINT m, WPARAM wp, LPARAM lp, bool& handled) {
             return 0;
         case WM_KEYDOWN:                                       // when the keys are not global, they still work in the window
             if (!w(ID_KEYS)->checked) {
-                int id = wp == VK_F5 ? 1 : wp == VK_F6 ? 2 : wp == VK_F11 ? 3 : wp == VK_F7 ? 4 : 0;
+                int id = wp == VK_F5 ? 1 : wp == VK_F6 ? 2 : wp == VK_F11 ? 3 : wp == VK_F7 ? 4 : wp == VK_F8 ? 5 : 0;
                 if (id) {
                     if (!(lp & (1 << 30))) hotkey(id);           // a key held down is one press
                     return 0;

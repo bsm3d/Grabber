@@ -1,6 +1,6 @@
 ﻿// Grabber
 // © Benoit Saint-Moulin - 2026
-// Version du fichier : 1.5.0
+// Version du fichier : 1.6.0
 // Fonction du fichier : Recording engine: captures a screen, zone, window or several applications with ffmpeg and WASAPI sound, then encodes the final MP4.
 
 // The video goes to temporary files, the sound to a WAV on the same clock. On stop both go into one last encode, then the temporaries are deleted.
@@ -1282,7 +1282,11 @@ void Recording::abort() {
     if (audio) audio->stop();
     if (mic) mic->stop();
     std::error_code ec;
-    if (!dir.empty()) fs::remove_all(dir, ec);
+    // a file still held for a moment (antivirus, sound driver) must not leave a folder that the next start would keep as an interrupted recording
+    for (int i = 0; i < 10 && !dir.empty() && fs::exists(dir, ec); ++i) {
+        fs::remove_all(dir, ec);
+        if (fs::exists(dir, ec)) Sleep(200);
+    }
 }
 
 // ends the recording and writes it in the folder: returns the path of the video, or of the folder of pictures (empty, with the error, when it failed)

@@ -1,6 +1,6 @@
 # Grabber
 # © Benoit Saint-Moulin - 2026
-# Version du fichier : 1.5.0
+# Version du fichier : 1.6.0
 # Fonction du fichier : Shared helpers of the quiet tests: picture files that stand for the screen, hidden windows and the program under test.
 
 # Nothing here shows a window, takes the focus or moves the mouse.
@@ -121,7 +121,7 @@ class Grabber:
             sys.exit('the window of the program is shown')
         return self
 
-    # F5 is 1, F6 is 2, F7 is 4: the message the key would send
+    # F5 is 1, F6 is 2, F7 is 4, F8 (cancel) is 5: the message the key would send
     def key(self, number):
         user.PostMessageW(wintypes.HWND(self.window), WM_HOTKEY, number, 0)
 
